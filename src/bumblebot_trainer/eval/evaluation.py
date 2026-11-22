@@ -522,7 +522,13 @@ class T91Evaluator:
             metrics[f'{prefix}/centipawn_loss'] = _mean_or_zero(group['cp_sum'], count)
 
         if self.use_mlflow:
-            mlflow.log_metrics(metrics, step=step)
+            # Keep the head in the chart name so each phase shares one group.
+            mlflow_metrics = {}
+            for name, value in metrics.items():
+                suite, head, *phase_path, metric = name.split('/')
+                group = f'{suite}/{phase_path[-1]}' if phase_path else suite
+                mlflow_metrics[f'{group}/{head}_{metric}'] = value
+            mlflow.log_metrics(mlflow_metrics, step=step)
 
         return metrics
 
