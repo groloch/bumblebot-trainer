@@ -1,5 +1,6 @@
 import copy
 import os
+import re
 
 import mlflow
 import torch
@@ -9,7 +10,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from ..config import (
-    CFEncoderConfig,
+    CFEncoderConfig, EncoderConfig,
     EvaluationConfig,
     SSLModelConfig,
     TrackingConfig,
@@ -29,7 +30,7 @@ from ..data.iterable_datasets import (
     LichessStandardIterableDataset,
     T91GamesIterableDataset,
 )
-from ..eval import PuzzleEvaluator
+from ..eval import PuzzleEvaluator, T91Evaluator
 from ..modeling import SSLChessModel
 from ..modeling.utils import load_model_state_dict
 from ..tracking import AccumulationBuffer, MetricLogger
@@ -38,7 +39,7 @@ from ..tracking.metrics import (
     accuracy_stats,
     topk_accuracy_stats,
 )
-from .utils import init_logdir, init_run, model_parameters, wsd_schedule, move_optimizer_state, Trainer
+from .utils import init_logdir, init_run, model_parameters, wsd_schedule, Trainer
 
 
 class PVTrainer(Trainer):
@@ -48,33 +49,40 @@ class PVTrainer(Trainer):
         print('Loading run configuration')
         raw_config = copy.deepcopy(config)
         self._build_configs(config)
+        self.start_step = 0
 
         self.logdir = init_logdir(self.training_config['logdir'], config_path)
         print(f'Logging to {self.logdir}')
         init_run(self.training_config['seed'], self.tracking_config, raw_config)
+        self.device = torch.device('cuda')
 
         print('Building model')
         self._build_model()
+        self.model.to(self.device)
         total_params, trainable_params = model_parameters(self.model)
         print(
             f'Model Parameters: {total_params / 1e6:.2f}M total, '
             f'{trainable_params / 1e6:.2f}M trainable'
         )
 
+        print('Building optimizer and scheduler')
+        self._build_optimizer()
+        if self.resume_config is not None:
+            self._restore_training_state()
+
         print('Loading dataset')
         self._load_datasets()
 
-        print('Building optimizer and scheduler')
-        self._build_optimizer()
-
         self.logger = MetricLogger(self.tracking_config.use_mlflow)
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     def _build_configs(self, config):
         self.training_config = config['training']
         self.data_config = config['data']
         self.model_config_dict = config['model']
         self.pretrained_config = config.get('pretrained')
+        self.resume_config = config.get('resume')
+        if self.pretrained_config is not None and self.resume_config is not None:
+            raise ValueError('Specify either resume or pretrained')
         self.tracking_config = TrackingConfig(**config['tracking'])
         self.eval_config = EvaluationConfig(**config.get('evaluation', {}))
 
@@ -85,34 +93,42 @@ class PVTrainer(Trainer):
             hidden_size=hidden_size,
             **model_config.pop('encoder'),
         )
+        # encoder_config = EncoderConfig(
+        #     hidden_size=hidden_size,
+
+        # )
         self.model_config = SSLModelConfig(
             encoder_config=encoder_config,
             **model_config,
         )
 
-        checkpoint = (
-            self.pretrained_config.get('checkpoint')
-            if self.pretrained_config is not None
-            else None
-        )
-        label_smoothing = 0.2 if checkpoint is None else 0
-        self.model = SSLChessModel(self.model_config, label_smoothing=label_smoothing)
+        source = self.resume_config if self.resume_config is not None else self.pretrained_config
+        checkpoint = source.get('checkpoint') if source is not None else None
+        if self.resume_config is not None and not checkpoint:
+            raise ValueError('resume.checkpoint is required')
+        # label_smoothing = 0.2 if checkpoint is None else 0
+        self.model = SSLChessModel(self.model_config, label_smoothing=0.2)
 
         if checkpoint is not None:
             checkpoint_path = checkpoint
             if not os.path.isabs(checkpoint_path):
                 checkpoint_path = os.path.join(
-                    self.pretrained_config.get('logdir', ''), checkpoint_path
+                    source.get('logdir', ''), checkpoint_path
                 )
             if not os.path.isfile(checkpoint_path):
-                raise FileNotFoundError(f'Pretrained checkpoint not found: {checkpoint_path}')
+                raise FileNotFoundError(f'Model checkpoint not found: {checkpoint_path}')
             state = torch.load(checkpoint_path, map_location='cpu', weights_only=True)
             if isinstance(state, dict) and 'state_dict' in state:
                 state = state['state_dict']
             load_model_state_dict(self.model, state)
-            print(f'Loaded pretrained weights from {checkpoint_path}')
+            self.checkpoint_path = checkpoint_path
+            print(f'Loaded model weights from {checkpoint_path}')
 
-        if hasattr(self.model.encoder, 'layer_dropout') and checkpoint is not None:
+        if (
+            checkpoint is not None
+            and self.resume_config is None
+            and hasattr(self.model.encoder, 'layer_dropout')
+        ):
             self.model.encoder.layer_dropout = False
 
     def _load_datasets(self):
@@ -257,19 +273,51 @@ class PVTrainer(Trainer):
         self.muon_optimizer.zero_grad(set_to_none=set_to_none)
         self.adamw_optimizer.zero_grad(set_to_none=set_to_none)
 
-    def ckpt(self, step=None, training_state=True):
-        if training_state:
-            for name, obj in (
-                ('muon_optimizer', self.muon_optimizer),
-                ('adamw_optimizer', self.adamw_optimizer),
-                ('muon_scheduler', self.muon_scheduler),
-                ('adamw_scheduler', self.adamw_scheduler),
-            ):
-                torch.save(obj.state_dict(), os.path.join(self.logdir, f'{name}.pth'))
+    def _training_state_objects(self):
+        return {
+            'muon_optimizer': self.muon_optimizer,
+            'adamw_optimizer': self.adamw_optimizer,
+            'muon_scheduler': self.muon_scheduler,
+            'adamw_scheduler': self.adamw_scheduler,
+        }
 
+    def _restore_training_state(self):
+        match = re.search(r'_step(\d+)\.pth$', self.checkpoint_path)
+        if match is None:
+            raise ValueError('Resume requires a numbered checkpoint ending in _stepN.pth')
+        step = int(match.group(1))
+        if step >= self.training_config['max_steps']:
+            raise ValueError(f'max_steps must be greater than the checkpoint step ({step})')
+
+        objects = self._training_state_objects()
+        state_path = f'{os.path.splitext(self.checkpoint_path)[0]}.training.pth'
+        if os.path.isfile(state_path):
+            states = torch.load(state_path, map_location='cpu', weights_only=True)
+        else:
+            # Legacy runs saved state for only the most recent periodic checkpoint.
+            directory = os.path.dirname(self.checkpoint_path)
+            states = {
+                name: torch.load(os.path.join(directory, f'{name}.pth'),
+                                 map_location='cpu', weights_only=True)
+                for name in objects
+            }
+        for name in ('muon_scheduler', 'adamw_scheduler'):
+            if states[name]['last_epoch'] != step:
+                raise ValueError(f'{name} does not match checkpoint step {step}')
+        for name, obj in objects.items():
+            obj.load_state_dict(states[name])
+        self.start_step = step
+        print(f'Resuming PV training from step {step}')
+
+    def ckpt(self, step=None, training_state=True):
         model_name = f"{self.training_config['name']}.pth" if step is None else \
             f"{self.training_config['name']}_step{step}.pth"
         torch.save(self.model.state_dict(), os.path.join(self.logdir, model_name))
+        if training_state:
+            state_path = os.path.join(self.logdir, f'{os.path.splitext(model_name)[0]}.training.pth')
+            states = {name: obj.state_dict() for name, obj in self._training_state_objects().items()}
+            torch.save(states, f'{state_path}.tmp')
+            os.replace(f'{state_path}.tmp', state_path)
 
     def wrapup(self):
         if self.tracking_config.use_mlflow:
@@ -278,10 +326,6 @@ class PVTrainer(Trainer):
 
     def run(self):
         self.model.train()
-        self.model.to(self.device)
-
-        move_optimizer_state(self.muon_optimizer, self.device)
-        move_optimizer_state(self.adamw_optimizer, self.device)
 
         print('Loading puzzle evaluation dataset')
         self.evaluator = PuzzleEvaluator(
@@ -292,17 +336,27 @@ class PVTrainer(Trainer):
             use_mlflow=self.tracking_config.use_mlflow,
             logdir=self.logdir,
         )
+        print('Loading T91 valid-split evaluation dataset')
+        self.t91_evaluator = T91Evaluator(
+            model=self.model,
+            config=self.eval_config,
+            encoding=self.data_config['encoding'],
+            device=self.device,
+            use_mlflow=self.tracking_config.use_mlflow,
+            logdir=self.logdir,
+            min_moves=self.data_config['min_moves'],
+        )
 
         self._optimizer_zero_grad(set_to_none=True)
         gradient_accumulation_steps = self.training_config['gradient_accumulation_steps']
         max_steps = self.training_config['max_steps']
-        pbar = tqdm(total=max_steps, desc='PV Fine-tuning')
+        pbar = tqdm(total=max_steps, initial=self.start_step, desc='PV Training')
 
         acc_buffer = AccumulationBuffer(gradient_accumulation_steps, self.device)
         policy_stats = torch.zeros(2, device=self.device)
         policy_top3_stats = torch.zeros(2, device=self.device)
 
-        step = 0
+        step = self.start_step
         for partial_step, batch in enumerate(self.train_dataloader):
             tokens, targets, extra = batch
             tokens = tokens.to(self.device, non_blocking=True)
@@ -379,14 +433,22 @@ class PVTrainer(Trainer):
                     f'solved: {eval_metrics["puzzle/solved_rate"]:.2%} | '
                     f'move accuracy: {eval_metrics["puzzle/move_accuracy"]:.2%}'
                 )
-
-            if step >= max_steps:
-                break
+                t91_metrics = self.t91_evaluator.run(step)
+                pbar.write(
+                    f'[step {step}] t91 top-1: {t91_metrics["t91/policy/accuracy"]:.2%} | '
+                    f'top-3: {t91_metrics["t91/policy/top3_accuracy"]:.2%} | '
+                    f'wdl loss: {t91_metrics["t91/value/wdl_loss"]:.4f} | '
+                    f'q mae: {t91_metrics["t91/qvalue/mae"]:.4f} | '
+                    f'q cpl: {t91_metrics["t91/qvalue/centipawn_loss"]:.1f}'
+                )
 
             if step >= 100 and step % 10 == 0:
                 pbar.set_description(
                     f'PV Training | {self.logger.log(step, exclude_if_contains=["unscaled"])}'
                 )
 
-            if step % self.training_config['save_every'] == 0:
+            if step % self.training_config['save_every'] == 0 or step == max_steps:
                 self.ckpt(step=step, training_state=True)
+
+            if step >= max_steps:
+                break

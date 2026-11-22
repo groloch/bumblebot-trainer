@@ -37,7 +37,7 @@ class Encoder(nn.Module):
 class BertEncoder(Encoder):
     """Simplest encoder implementation as a Bert encoder from the transformers library.
     """
-    def __init__(self, config: EncoderConfig):
+    def __init__(self, config: EncoderConfig, **kwargs):
         super().__init__(config)
 
         bert_config = BertConfig(

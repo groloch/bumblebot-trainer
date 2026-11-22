@@ -21,7 +21,7 @@ class PolicyHead(nn.Module):
     """Chessformer policy head from
     https://arxiv.org/pdf/2605.19091
     """
-    def __init__(self, hidden_size: int, loss_fn: nn.Modul):
+    def __init__(self, hidden_size: int, loss_fn: nn.Module):
         super().__init__()
         self.hidden_size = hidden_size
         self.scale = hidden_size ** -0.5
@@ -87,12 +87,11 @@ class ValueHead(nn.Module):
     def __init__(self, hidden_size: int, loss_fn: nn.Module, output_dim: int = 3):
         super().__init__()
         self.hidden_size = hidden_size
-        self.scale = hidden_size ** -0.5
 
-        self.vq_proj = nn.Linear(hidden_size, hidden_size)
+        self.compress = nn.Linear(hidden_size, 32)
 
         self.value_proj = nn.Sequential(
-            nn.Linear(hidden_size, 128),
+            nn.Linear(32*64, 128),
             nn.SiLU(),
             nn.Linear(128, output_dim)
         )
@@ -106,14 +105,11 @@ class ValueHead(nn.Module):
             target: torch.Tensor = None,
             qvalue_target: torch.Tensor = None,
             ) -> ValueOutput:
-        # squares_embeddings: (B, 64, D); raw encoder embeddings are k and v directly
-        q = self.vq_proj(squares_embeddings.mean(dim=1)) # B D; the bias is the learned query
-        q = q.view(-1, 1, 1, self.hidden_size) # B 1 1 D: single query token
-        kv = squares_embeddings.unsqueeze(1) # B 1 64 D
-        pooled = F.scaled_dot_product_attention(q, kv, kv, scale=self.scale) # B 1 1 D
-        pooled = pooled.reshape(-1, self.hidden_size) # B D
+        B, _, _ = squares_embeddings.shape
 
-        value = self.value_proj(pooled)
+        c: torch.Tensor = self.compress(squares_embeddings)
+        c = c.view(B, -1)
+        value = self.value_proj(c)
 
         if target is not None or qvalue_target is not None:
             losses = self.loss_fn(value, target, qvalue_target)

@@ -1,10 +1,31 @@
 from dataclasses import dataclass
 
 import torch
+import torch.nn as nn
+
+from ..utils import ChessConstants
 
 from ..config.modeling_configs import ModelConfig
 
 from typing import Optional
+
+
+class RotaryEmbedding(nn.Module):
+    """RoPE over board-square sequence positions, applied within each head."""
+    def __init__(self, head_dim: int):
+        super().__init__()
+        if head_dim % 2:
+            raise ValueError("RoPE requires an even attention head dimension")
+        inv_freq = 10000.0 ** (-torch.arange(0, head_dim, 2).float() / head_dim)
+        angles = torch.outer(torch.arange(ChessConstants.CONTEXT_LENGTH).float(), inv_freq)
+        self.register_buffer("cos", angles.cos(), persistent=False)
+        self.register_buffer("sin", angles.sin(), persistent=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        cos = self.cos[:x.size(-2)].to(dtype=x.dtype)
+        sin = self.sin[:x.size(-2)].to(dtype=x.dtype)
+        even, odd = x[..., 0::2], x[..., 1::2]
+        return torch.stack((even * cos - odd * sin, even * sin + odd * cos), dim=-1).flatten(-2)
 
 
 def load_model_state_dict(model, state_dict):

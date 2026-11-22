@@ -10,7 +10,7 @@ from torch.utils.data import default_collate
 from tqdm import tqdm
 
 from ..config import EvaluationConfig
-from ..data.game_datasets import LichessPuzzlesDataset
+from ..data.game_datasets import LichessPuzzlesDataset, T91GamesEvalDataset
 from ..data.position_datasets import LichessEvalDataset
 from ..utils import expected_result_to_cp, wdl_to_expected_result
 from .bayes_elo import bayes_elo
@@ -365,8 +365,171 @@ class StockfishEvaluator:
         return metrics
 
 
+class T91Evaluator:
+    """Evaluation on a held-out split of the lc0 T91 self-play games
+    (T91GamesEvalDataset: the last `t91_valid_games` game indices of the full
+    T91 train split, every position served).
+
+    Measures, overall and per game phase:
+    - policy top-1/top-3 accuracy and KL divergence against the dense lc0 policy
+    - value WDL cross-entropy loss
+    - q-value (predicted w-l probability) MAE and RMSE against the lc0 q target,
+      plus a centipawn loss through the expected-win% -> cp curve applied to
+      (q+1)/2 on both prediction and target
+    """
+    TOP_K = 3
+
+    def __init__(
+        self,
+        model: nn.Module,
+        config: EvaluationConfig,
+        encoding: str,
+        device: torch.device,
+        use_mlflow: bool,
+        logdir: str = '',
+        min_moves: int = 0,
+    ):
+        self.model = model
+        self.config = config
+        self.device = device
+        self.use_mlflow = use_mlflow
+        self.logdir = logdir
+
+        self.dataset = T91GamesEvalDataset(
+            min_moves=min_moves,
+            encoding=encoding,
+            mode='eval',
+            num_games=config.t91_valid_games,
+        )
+        self.dataloader = make_dataloader(self.dataset, config, device)
+
+    @torch.no_grad()
+    @preserve_model_mode
+    def run(self, step: int) -> dict[str, float]:
+        policy_stats = defaultdict(lambda: {
+            'count': 0, 'correct': 0, 'topk_correct': 0, 'kl_sum': 0.0,
+        })
+        value_stats = defaultdict(lambda: {'count': 0, 'loss_sum': 0.0})
+        qvalue_stats = defaultdict(lambda: {
+            'count': 0, 'abs_sum': 0.0, 'sq_sum': 0.0, 'cp_sum': 0.0,
+        })
+
+        n_positions = 0
+        n_correct = 0
+
+        pbar = tqdm(self.dataloader, desc='Evaluating T91 valid split', leave=False)
+        for tokens, targets, extra in pbar:
+            tokens = tokens.to(self.device, non_blocking=True)
+            targets = {k: v.to(self.device, non_blocking=True) for k, v in targets.items()}
+            extra = {k: v.to(self.device, non_blocking=True) for k, v in extra.items()}
+
+            with autocast(self.device):
+                squares, _ = get_model_embeddings(self.model, tokens, extra)
+                policy_logits = self.model.policy_head(squares, None).logits
+                value_logits = self.model.value_head(squares, None).logits
+
+            policy_mask = targets['policy_mask'].bool().reshape(-1)
+            policy_targets = targets['policy']
+            target_moves = policy_targets.argmax(dim=-1)
+            predictions = policy_logits.argmax(dim=-1)
+            correct = (predictions == target_moves) & policy_mask
+            k = min(self.TOP_K, policy_logits.shape[-1])
+            topk_correct = (
+                (policy_logits.topk(k, dim=-1).indices == target_moves[:, None])
+                .any(dim=-1)
+                & policy_mask
+            )
+            kl = F.kl_div(
+                F.log_softmax(policy_logits.float(), dim=-1),
+                policy_targets.float(),
+                reduction='none',
+            ).sum(dim=-1)
+
+            value_mask = targets['value_mask'].bool().reshape(-1)
+            wdl_loss = F.cross_entropy(
+                value_logits.float(),
+                targets['value'].float(),
+                reduction='none',
+            )
+
+            qvalue_mask = targets['qvalue_mask'].bool().reshape(-1)
+            value_probs = value_logits.float().softmax(dim=-1)
+            predicted_qvalue = (value_probs[..., 0] - value_probs[..., -1]).reshape(-1)
+            target_qvalue = targets['qvalue'].float().reshape(-1)
+            qvalue_abs = (predicted_qvalue - target_qvalue).abs()
+            qvalue_sq = (predicted_qvalue - target_qvalue) ** 2
+            qvalue_cp = (
+                expected_result_to_cp((predicted_qvalue + 1.0) / 2.0)
+                - expected_result_to_cp((target_qvalue + 1.0) / 2.0)
+            ).abs()
+
+            phase_ids = targets['game_phase'].long().reshape(-1)
+            group_masks = [('all', torch.ones_like(policy_mask))] + [
+                (f'phase/{phase}', phase_ids == phase_idx)
+                for phase_idx, phase in enumerate(GAME_PHASES)
+            ]
+            for name, group_mask in group_masks:
+                pmask = group_mask & policy_mask
+                count = int(pmask.sum().item())
+                if count:
+                    group = policy_stats[name]
+                    group['count'] += count
+                    group['correct'] += int((correct & pmask).sum().item())
+                    group['topk_correct'] += int((topk_correct & pmask).sum().item())
+                    group['kl_sum'] += float(kl[pmask].sum().item())
+
+                vmask = group_mask & value_mask
+                count = int(vmask.sum().item())
+                if count:
+                    group = value_stats[name]
+                    group['count'] += count
+                    group['loss_sum'] += float(wdl_loss[vmask].sum().item())
+
+                qmask = group_mask & qvalue_mask
+                count = int(qmask.sum().item())
+                if count:
+                    group = qvalue_stats[name]
+                    group['count'] += count
+                    group['abs_sum'] += float(qvalue_abs[qmask].sum().item())
+                    group['sq_sum'] += float(qvalue_sq[qmask].sum().item())
+                    group['cp_sum'] += float(qvalue_cp[qmask].sum().item())
+
+            n_positions += int(policy_mask.sum().item())
+            n_correct += int(correct.sum().item())
+            pbar.set_postfix(accuracy=f'{n_correct / max(n_positions, 1):.3f}')
+
+        metrics: dict[str, float] = {}
+        for name, group in policy_stats.items():
+            count = group['count']
+            prefix = 't91/policy' if name == 'all' else f't91/policy/{name}'
+            metrics[f'{prefix}/accuracy'] = _mean_or_zero(group['correct'], count)
+            metrics[f'{prefix}/top{self.TOP_K}_accuracy'] = _mean_or_zero(
+                group['topk_correct'], count
+            )
+            metrics[f'{prefix}/kl_divergence'] = _mean_or_zero(group['kl_sum'], count)
+
+        for name, group in value_stats.items():
+            prefix = 't91/value' if name == 'all' else f't91/value/{name}'
+            metrics[f'{prefix}/wdl_loss'] = _mean_or_zero(group['loss_sum'], group['count'])
+
+        for name, group in qvalue_stats.items():
+            prefix = 't91/qvalue' if name == 'all' else f't91/qvalue/{name}'
+            count = group['count']
+            metrics[f'{prefix}/mae'] = _mean_or_zero(group['abs_sum'], count)
+            metrics[f'{prefix}/rmse'] = (
+                (group['sq_sum'] / count) ** 0.5 if count else 0.0
+            )
+            metrics[f'{prefix}/centipawn_loss'] = _mean_or_zero(group['cp_sum'], count)
+
+        if self.use_mlflow:
+            mlflow.log_metrics(metrics, step=step)
+
+        return metrics
+
+
 class EvaluationSuite:
-    """Puzzle and Stockfish evaluation datasets, reusable across training steps."""
+    """Puzzle, Stockfish-position and held-out T91 evaluation datasets,
+    reusable across training steps."""
 
     def __init__(
         self,
@@ -376,6 +539,7 @@ class EvaluationSuite:
         device: torch.device,
         use_mlflow: bool = False,
         logdir: str = '',
+        min_moves: int = 0,
     ):
         self.puzzle_evaluator = PuzzleEvaluator(
             model, config, encoding, device, use_mlflow, logdir
@@ -383,11 +547,15 @@ class EvaluationSuite:
         self.stockfish_evaluator = StockfishEvaluator(
             model, config, encoding, device, use_mlflow, logdir
         )
+        self.t91_evaluator = T91Evaluator(
+            model, config, encoding, device, use_mlflow, logdir, min_moves=min_moves
+        )
 
     def run(self, step: int) -> dict[str, dict[str, float]]:
         return {
             'puzzle': self.puzzle_evaluator.run(step),
             'stockfish': self.stockfish_evaluator.run(step),
+            't91': self.t91_evaluator.run(step),
         }
 
 
@@ -399,9 +567,12 @@ def run_evaluation_suite(
     use_mlflow: bool = False,
     logdir: str = '',
     step: int = 0,
+    min_moves: int = 0,
 ) -> dict[str, dict[str, float]]:
-    """Run puzzle and Stockfish-position evaluation on an existing model."""
-    return EvaluationSuite(model, config, encoding, device, use_mlflow, logdir).run(step)
+    """Run puzzle, Stockfish-position and held-out T91 evaluation on an existing model."""
+    return EvaluationSuite(
+        model, config, encoding, device, use_mlflow, logdir, min_moves=min_moves
+    ).run(step)
 
 
 def run_evaluation_suite_from_logdir(
@@ -438,6 +609,7 @@ def run_evaluation_suite_from_logdir(
         use_mlflow=use_mlflow,
         logdir=str(run_dir),
         step=step,
+        min_moves=run_config.get('data', {}).get('min_moves', 0),
     )
     for evaluator_name, evaluator_metrics in metrics.items():
         print(f'[{evaluator_name}]')

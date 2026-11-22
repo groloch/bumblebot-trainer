@@ -54,5 +54,5 @@ class ChessModel(nn.Module):
         return x, policy_out, value_out
 
     def embed(self, x: torch.Tensor, **kwargs) -> EncoderOutput:
-        return self.encoder(self.embedding(x), **kwargs)
+        return self.encoder(self.embedding(x, legal=kwargs.get('legal')), **kwargs)
 

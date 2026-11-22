@@ -4,7 +4,7 @@ import torch.nn.functional as F
 
 from .encoder import Encoder, EncoderOutput
 from ...config import CFEncoderConfig
-from ...utils import ChessConstants
+from ..utils import RotaryEmbedding
 
 
 class FFN(nn.Module):
@@ -22,12 +22,13 @@ class FFN(nn.Module):
 
         self.down.is_residual_tail = True
 
-        self.norm = nn.LayerNorm(hidden_size)
+        self.norm = nn.RMSNorm(hidden_size)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         _x = self.norm(x)
 
         _x = F.silu(self.gate(_x)) * self.up(_x)
+        # _x = F.silu(self.up(_x))
         _x = self.down(_x)
 
         return x + _x
@@ -54,7 +55,7 @@ class MHA(nn.Module):
         self.qkv = nn.Linear(hidden_size, hidden_size * 3)
         self.out_proj = nn.Linear(hidden_size, hidden_size)
         self.out_proj.is_residual_tail = True # init helper
-        self.norm = nn.LayerNorm(hidden_size)
+        self.norm = nn.RMSNorm(hidden_size)
 
         self.smolgen = Smolgen(
             hidden_size=hidden_size,
@@ -64,19 +65,32 @@ class MHA(nn.Module):
             num_heads=num_heads
         )
 
-        self.qnorm = nn.LayerNorm(hidden_size)
-        self.knorm = nn.LayerNorm(hidden_size)
+        self.qnorm = nn.RMSNorm(hidden_size)
+        self.knorm = nn.RMSNorm(hidden_size)
+        self.rope = RotaryEmbedding(self.head_dim)
+
+        # self.short_conv = nn.Conv2d(
+        #     hidden_size*3,
+        #     hidden_size*3,
+        #     kernel_size=3,
+        #     groups=hidden_size*3,
+        #     padding='same'
+        # )
+        # self.scn = nn.RMSNorm(hidden_size*3)
 
     def forward(self, x: torch.Tensor, shared_gen: nn.Module, **kwargs) -> torch.Tensor:
-        B, N, _ = x.shape
+        B, N, D = x.shape
 
         _x: torch.Tensor = self.norm(x)
 
-        qkv: torch.Tensor = self.qkv(_x)
-        q, k, v = qkv.chunk(3, dim=-1)
+        qkv: torch.Tensor = self.qkv(_x) # B N 3D
+        # qkv = qkv + self.scn(
+        #     self.short_conv(
+        #         qkv.view(B, 8, 8, 3*D).permute(0, 3, 1, 2)
+        #     ).permute(0, 2, 3, 1).reshape(B, N, 3*D)
+        # )
 
-        q: torch.Tensor = q + kwargs['pos_embeds']
-        k: torch.Tensor = k + kwargs['pos_embeds']
+        q, k, v = qkv.chunk(3, dim=-1)
 
         q = self.qnorm(q)
         k = self.knorm(k)
@@ -85,7 +99,10 @@ class MHA(nn.Module):
         k = k.reshape(B, N, self.num_heads, self.head_dim).transpose(1, 2)
         v = v.reshape(B, N, self.num_heads, self.head_dim).transpose(1, 2)
 
-        g = self.smolgen(_x, shared_gen) # B h 64 64
+        q = self.rope(q)
+        k = self.rope(k)
+
+        g = self.smolgen(_x, shared_gen, kwargs['legal'], kwargs['history']) # B h 64 64
 
         _x = F.scaled_dot_product_attention(
             q, k, v, attn_mask=g, is_causal=False
@@ -117,16 +134,26 @@ class Smolgen(nn.Module):
 
         self.compress = nn.Linear(hidden_size, compressed_dim)
         self.l1 = nn.Linear(compressed_dim, gen_dim * num_heads)
-        self.n1 = nn.LayerNorm(gen_dim * num_heads)
+        self.n1 = nn.RMSNorm(gen_dim * num_heads)
 
-    def forward(self, x: torch.Tensor, shared_gen: nn.Module) -> torch.Tensor:
+        self.l_proj = nn.Linear(64, gen_dim*num_heads)
+        self.nl = nn.RMSNorm(gen_dim*num_heads)
+
+        self.h_proj = nn.Linear(7*13, gen_dim*num_heads)
+        self.nh = nn.RMSNorm(gen_dim*num_heads)
+
+    def forward(self, x: torch.Tensor, shared_gen: nn.Module, legal: torch.Tensor, history: torch.Tensor) -> torch.Tensor:
         B = x.size(0)
         x = self.compress(x).mean(dim=1, keepdim=False)
         x = self.n1(F.silu(self.l1(x)))
         x = x.view(B, self.num_heads, self.gen_dim)
 
-        x = shared_gen(x)
+        l = self.nl(F.silu(self.l_proj(legal))).mean(dim=1, keepdim=False).view(B, self.num_heads, self.gen_dim)
+        h = self.nh(F.silu(self.h_proj(history))).mean(dim=1, keepdim=False).view(B, self.num_heads, self.gen_dim)
+
+        x = shared_gen(x+h)
         x = x.view(B, self.num_heads, 64, 64)
+
         return x
 
 
@@ -178,10 +205,16 @@ class EncoderLayer(nn.Module):
             if selected_indices.numel() == 0:
                 return x
             selected = torch.index_select(x, 0, selected_indices)
-            updated = self.ffn(self.mha(selected, shared_gen, **kwargs))
+            selected_kwargs = dict(kwargs)
+
+            for key in ('legal', 'history'):
+                selected_kwargs[key] = torch.index_select(kwargs[key], 0, selected_indices)
+            updated = self.ffn(self.mha(selected, shared_gen, **selected_kwargs))
+            # updated = self.mha(self.ffn(selected), shared_gen, **selected_kwargs)
             return x.index_copy(0, selected_indices, updated)
 
         return self.ffn(self.mha(x, shared_gen, **kwargs))
+        # return self.mha(self.ffn(x), shared_gen, **kwargs)
 
 
 class CFCEncoder(Encoder):
@@ -206,14 +239,9 @@ class CFCEncoder(Encoder):
             ]
         )
 
-        self.shared_gen = nn.Linear(
-            config.gen_dim,
-            64*64
-        )
+        self.shared_gen = nn.Linear(config.gen_dim, 4096)
 
-        self.shared_posembed = nn.Parameter(
-            torch.randn(ChessConstants.CONTEXT_LENGTH, config.hidden_size) * 0.02, requires_grad=True
-        )
+        self.latent_norm = nn.RMSNorm(config.hidden_size)
 
         self.layer_dropout = True
 
@@ -224,9 +252,10 @@ class CFCEncoder(Encoder):
                 x,
                 self.shared_gen,
                 layer_idx=i,
-                pos_embeds=self.shared_posembed,
                 layer_dropout=self.layer_dropout,
                 **kwargs
             )
+
+        x = self.latent_norm(x)
 
         return self._pack_output(x)

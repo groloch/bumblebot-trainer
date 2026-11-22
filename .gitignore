@@ -15,3 +15,5 @@ _*.py
 *.pgn
 .bashrc
 *__pycache__/
+*.db
+*.csv

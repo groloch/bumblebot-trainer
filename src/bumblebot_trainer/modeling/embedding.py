@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 
 from ..utils import ChessConstants
+from .encoders.cfc import FFN
 
 
 class Embedding(nn.Module):
@@ -13,25 +14,20 @@ class Embedding(nn.Module):
         self.embedding = nn.Linear(
             in_features=input_size, out_features=hidden_size
         )
-        self.embed_norm = nn.LayerNorm(hidden_size)
-        self.ffn = nn.Sequential(
-            nn.Linear(hidden_size, intermediate_size),
-            nn.GELU(),
-            nn.Linear(intermediate_size, hidden_size),
-            nn.LayerNorm(hidden_size)
-        )
-        self.ffn[2].is_residual_tail = True # init helper
-        self.positional_encoding = nn.Parameter(
-            torch.zeros(ChessConstants.CONTEXT_LENGTH, hidden_size), requires_grad=True
-        )
-        self.out_norm = nn.LayerNorm(hidden_size)
+        self.embed_norm = nn.RMSNorm(hidden_size)
+        # self.positional_encoding = nn.Parameter(
+        #     torch.zeros(ChessConstants.CONTEXT_LENGTH, hidden_size), requires_grad=True
+        # )
 
-    def forward(self, tokens):
-        x = self.embedding(tokens) + self.positional_encoding
+        self.ffn = FFN(hidden_size, intermediate_size)
+        self.out_norm = nn.RMSNorm(hidden_size)
+
+    def forward(self, tokens, legal: torch.Tensor):
+        x = self.embedding(tokens) # + self.positional_encoding
         x = nn.functional.silu(x)
         x = self.embed_norm(x)
 
-        x = self.ffn(x) + x
-        x = self.out_norm(x)
+        x = x + self.ffn(x)
 
+        x = self.out_norm(x)
         return x

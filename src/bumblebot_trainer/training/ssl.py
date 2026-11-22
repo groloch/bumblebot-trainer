@@ -32,7 +32,7 @@ from ..data import (
     MixedSSLIterableDataset,
     SSLCollator
 )
-from ..eval import PuzzleEvaluator
+from ..eval import PuzzleEvaluator, T91Evaluator
 from ..tracking import AccumulationBuffer, MetricLogger
 from ..tracking.metrics import (
     accuracy_from_stats,
@@ -353,6 +353,16 @@ class SSLTrainer(Trainer):
             use_mlflow=self.tracking_config.use_mlflow,
             logdir=self.logdir,
         )
+        print('Loading T91 valid-split evaluation dataset')
+        self.t91_evaluator = T91Evaluator(
+            model=self.model,
+            config=self.eval_config,
+            encoding=self.data_config.encoding,
+            device=self.device,
+            use_mlflow=self.tracking_config.use_mlflow,
+            logdir=self.logdir,
+            min_moves=self.data_config.min_moves,
+        )
 
         self._optimizer_zero_grad(set_to_none=True)
 
@@ -647,6 +657,14 @@ class SSLTrainer(Trainer):
                         f'± {puzzle_metrics["puzzle/elo_std"]:.0f} | '
                         f'solved: {puzzle_metrics["puzzle/solved_rate"]:.2%} | '
                         f'move accuracy: {puzzle_metrics["puzzle/move_accuracy"]:.2%}'
+                    )
+                    t91_metrics = self.t91_evaluator.run(step)
+                    pbar.write(
+                        f'[step {step}] t91 top-1: {t91_metrics["t91/policy/accuracy"]:.2%} | '
+                        f'top-3: {t91_metrics["t91/policy/top3_accuracy"]:.2%} | '
+                        f'wdl loss: {t91_metrics["t91/value/wdl_loss"]:.4f} | '
+                        f'q mae: {t91_metrics["t91/qvalue/mae"]:.4f} | '
+                        f'q cpl: {t91_metrics["t91/qvalue/centipawn_loss"]:.1f}'
                     )
 
                 if step >= self.training_config.max_steps:

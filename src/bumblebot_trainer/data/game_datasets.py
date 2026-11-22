@@ -2,7 +2,10 @@ import re
 import numpy as np
 import torch
 import chess, chess.pgn
-from datasets import load_dataset
+from datasets import Dataset, load_dataset
+from huggingface_hub import HfFileSystem
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from .position_datasets import PositionDataset
 from .utils import (
@@ -220,6 +223,146 @@ class T91GamesDataset(GamePositionDataset, WdlDataset):
             qvalue=q,
         )
         sample[1]['value_mask'] = torch.ones((), dtype=torch.bool)
+        return sample
+
+
+def _load_t91_eval_tail(num_games):
+    """Read the last games using HTTP ranges for only the required row groups."""
+    if num_games <= 0:
+        raise ValueError('num_games must be positive')
+    filesystem = HfFileSystem()
+    shards = sorted(filesystem.glob(f'datasets/{T91_REPO_ID}/data/*.parquet'))
+    if not shards:
+        raise ValueError(f'No T91 parquet shards found in {T91_REPO_ID}/data')
+
+    columns = ['fen', 'movelist', 'policies', 'qvalues', 'dvalues']
+    tables = []
+    remaining = num_games
+    for shard in reversed(shards):
+        # Disable read-ahead: a small validation split must not fetch a full shard.
+        with filesystem.open(shard, 'rb', cache_type='none') as source:
+            parquet = pq.ParquetFile(source, pre_buffer=False)
+            for group_idx in reversed(range(parquet.num_row_groups)):
+                table = parquet.read_row_group(group_idx, columns=columns)
+                take = min(remaining, table.num_rows)
+                if take:
+                    tables.append(table.slice(table.num_rows - take, take))
+                    remaining -= take
+                if remaining == 0:
+                    break
+        if remaining == 0:
+            break
+    if not tables:
+        raise ValueError('T91 parquet shards contain no games')
+    return Dataset(pa.concat_tables(list(reversed(tables))))
+
+
+class T91GamesEvalDataset(PositionDataset, WdlDataset):
+    """T91 self-play games (lc0 dense policy/WDL/qvalue targets) with a held-out
+    valid split carved out by game indices.
+
+    Reserves the last `num_games` game indices as the valid split. Evaluation
+    reads only the tail parquet row groups needed for those games; streamed
+    training datasets are left untouched. In 'eval' mode every position
+    of those games is served, deterministically (flat index -> (game, position)),
+    so evaluation is reproducible across runs. In 'train' mode each item samples
+    a random position of a game drawn from the non-valid games, with
+    `samples_per_game` items per game.
+    """
+    def __init__(
+            self,
+            min_moves: int,
+            encoding: str,
+            mode: str = 'eval',
+            num_games: int = 500,
+            samples_per_game: int = 10,
+        ):
+        super().__init__(encoding)
+        WdlDataset.__init__(self)
+        if mode not in ('eval', 'train'):
+            raise ValueError(f'T91GamesEvalDataset: mode should be eval or train, received {mode}')
+        print('Preparing T91GamesEvalDataset')
+
+        self.min_moves = min_moves
+        self.mode = mode
+        self.samples_per_game = samples_per_game
+
+        if self.mode == 'eval':
+            self.dataset = _load_t91_eval_tail(num_games)
+            self.num_valid_games = len(self.dataset)
+            self.num_games = self.num_valid_games
+            counts = [
+                max(0, min(
+                    len(game['movelist'].split()),
+                    len(game['policies']),
+                    len(game['qvalues']),
+                    len(game['dvalues']),
+                ) - min_moves)
+                for game in self.dataset.select_columns(
+                    ['movelist', 'policies', 'qvalues', 'dvalues']
+                )
+            ]
+            self.cumulative_counts = np.cumsum(counts, dtype=np.int64)
+        else:
+            dataset = load_dataset(T91_REPO_ID, split='train')
+            self.num_valid_games = min(num_games, len(dataset))
+            self.num_games = len(dataset) - self.num_valid_games
+            self.dataset = dataset.select(range(self.num_games))
+
+    def __len__(self):
+        if self.mode == 'eval':
+            return int(self.cumulative_counts[-1]) if len(self.cumulative_counts) else 0
+        return self.num_games * self.samples_per_game
+
+    def __getitem__(self, idx):
+        if self.mode == 'eval':
+            game_idx = int(np.searchsorted(self.cumulative_counts, idx, side='right'))
+            previous = int(self.cumulative_counts[game_idx - 1]) if game_idx > 0 else 0
+            position_idx = self.min_moves + (idx - previous)
+        else:
+            game_idx = idx // self.samples_per_game
+
+        game = self.dataset[game_idx]
+        moves = game['movelist'].split()
+        fen = game['fen'] if game['fen'] is not None else chess.STARTING_FEN
+        board = chess.Board(fen, chess960=True)
+
+        position_count = min(
+            len(moves),
+            len(game['policies']),
+            len(game['qvalues']),
+            len(game['dvalues']),
+        )
+        if position_count == 0:
+            return process_item(
+                board,
+                [],
+                self.encoding,
+                policy_valid=False,
+                value_valid=False,
+                qvalue_valid=False,
+            )
+
+        if self.mode == 'train':
+            start = min(self.min_moves, position_count - 1)
+            position_idx = int(np.random.choice(range(start, position_count)))
+
+        for move in moves[:position_idx]:
+            board.push_uci(move)
+
+        nodes = self._get_nodes(board, game, position_idx)
+        wdl, q = self._get_wdl_and_q(game, board.turn, position_idx)
+        sample = process_item(
+            board,
+            nodes,
+            self.encoding,
+            value=wdl,
+            qvalue=q,
+        )
+        sample[1]['game_phase'] = torch.tensor(
+            ('opening', 'middlegame', 'endgame').index(get_game_phase(board)),
+            dtype=torch.long,
+        )
         return sample
 
 

@@ -6,6 +6,7 @@ from .position_datasets import (
 from .game_datasets import (
     LichessStandardGamesDataset,
     T91GamesDataset,
+    T91GamesEvalDataset,
     SingleGameDataset,
     LichessPuzzlesDataset,
 )

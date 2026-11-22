@@ -71,7 +71,7 @@ class SSLChessModel(nn.Module):
             torch.Tensor: raw square embeddings of shape (B, 64, hidden_size)
             torch.Tensor: normalized square embeddings of shape (B, 64, hidden_size)
         """
-        x = self.embedding(x)
+        x = self.embedding(x, legal=kwargs.get('legal'))
         x: EncoderOutput = self.encoder(x, **kwargs)
         sq_emb: torch.Tensor = x.squares_embeddings
         x_norm = nn.functional.normalize(sq_emb, p=2, dim=-1)

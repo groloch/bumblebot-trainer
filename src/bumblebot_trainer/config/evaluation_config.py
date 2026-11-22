@@ -11,3 +11,7 @@ class EvaluationConfig:
     elo_step: float
     prior_elo_mean: float
     prior_elo_std: float
+    # Held-out T91 split used by T91Evaluator: the last `t91_valid_games` game
+    # indices of the full T91 train split; every position of those games is
+    # served (~100 positions/game, so 500 games is ~50k evaluated positions).
+    t91_valid_games: int = 500
