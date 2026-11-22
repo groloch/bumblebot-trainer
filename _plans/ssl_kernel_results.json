@@ -1,0 +1,470 @@
+{
+  "scope": "CFC-backed SSL training, opt-in kernel backend",
+  "protocol": {
+    "mode": "end-to-end",
+    "progress": 0.5,
+    "batch_size": 512,
+    "warmup_steps": 500,
+    "steps_per_window": 100,
+    "windows": 3,
+    "excludes": [
+      "initialization",
+      "warmup",
+      "evaluation",
+      "checkpointing",
+      "MLflow"
+    ]
+  },
+  "validation": {
+    "tests": 44,
+    "gpu_checks": true,
+    "compile_checks": true,
+    "passed": true,
+    "log": "/tmp/ssl-kernels/all-tests.log"
+  },
+  "software": {
+    "torch": "2.13.0+rocm10.0.0",
+    "triton": "3.8.0+git4cff872c.rocm10.0.0",
+    "transformers": "5.18.0"
+  },
+  "gpu": "AMD Radeon RX 7900 XTX",
+  "architecture": "gfx1100",
+  "source_sha256": "acce8697eb188370c4373175986e471e4a1cb15671b3e05b009fb3a42cfbb2ed",
+  "same_dataset": true,
+  "same_non_kernel_configuration": true,
+  "summary": {
+    "configured": {
+      "rates": [
+        3.238808964469725,
+        3.255262799856436,
+        3.2579336285382907
+      ],
+      "median_steps_per_second": 3.255262799856436,
+      "window_spread_fraction": 0.005874998500707547,
+      "peak_allocated_bytes": 12319144960,
+      "step_p50_seconds": 0.305149169921875,
+      "raw_results": "/tmp/ssl-kernels/final-validation-w500/configured-p0.5/results.json",
+      "kernels": null
+    },
+    "triton-no-linear": {
+      "rates": [
+        3.3917262280792744,
+        3.416262819127387,
+        3.3970815353679598
+      ],
+      "median_steps_per_second": 3.3970815353679598,
+      "window_spread_fraction": 0.007222844312877186,
+      "peak_allocated_bytes": 10320245760,
+      "step_p50_seconds": 0.2910588836669922,
+      "raw_results": "/tmp/ssl-kernels/final-validation-w500/triton-no-linear-p0.5/results.json",
+      "kernels": {
+        "backend": "triton",
+        "calls": {
+          "norm": 98400,
+          "activation": 23200,
+          "attention": 19200,
+          "loss": 6400,
+          "heads": 4800,
+          "routing": 19200,
+          "predictor": 4000
+        },
+        "fallbacks": {},
+        "dropout_rng_version": 1,
+        "auto_promoted_regions": []
+      }
+    }
+  },
+  "throughput_gain_fraction": 0.04356598659800315,
+  "peak_allocated_memory_reduction_fraction": 0.16225957292412607,
+  "runs": {
+    "configured": {
+      "config": {
+        "type": "ssl",
+        "model": {
+          "hidden_size": 384,
+          "encoder_name": "cfc",
+          "encoder": {
+            "num_layers": 12,
+            "intermediate_size": 768,
+            "num_heads": 16,
+            "compressed_dim": 32,
+            "smolgen_dim": 128,
+            "gen_dim": 128
+          },
+          "input_size": 112,
+          "intermediate_size": 768
+        },
+        "predictor": {
+          "num_layers": 4,
+          "intermediate_size": 768,
+          "num_heads": 8
+        },
+        "training": {
+          "max_steps": 75000,
+          "batch_size": 512,
+          "learning_rate": 0.0003,
+          "warmup_steps": 1000,
+          "weight_decay": 1e-05,
+          "max_grad_norm": 2.0,
+          "seed": 34657,
+          "gradient_accumulation_steps": 1,
+          "num_workers": 8,
+          "logdir": "logs",
+          "save_every": 10000,
+          "ema_decay": 0.999,
+          "name": "bumblebot-ssl",
+          "policy_loss_weight": 1.0,
+          "value_loss_weight": 1.0,
+          "ssl_loss_weight": 1.0,
+          "perceptive_loss_weight": 0.5,
+          "performance": {
+            "pooled_value": true,
+            "pooled_smolgen": true,
+            "batched_layer_indices": true,
+            "metric_every": 10,
+            "muon_backend": "standard",
+            "ema_backend": "standard",
+            "loss_backend": "eager",
+            "compile_components": []
+          },
+          "dropout_schedule": {
+            "min_dropout": 0.4,
+            "max_dropout": 0.4,
+            "convergence_rate": 0.1,
+            "policy_accuracy_threshold": 0.8,
+            "min_steps_between_updates": 50
+          }
+        },
+        "data": {
+          "min_moves": 20,
+          "max_prediction_depth": 10,
+          "encoding": "lc0",
+          "dataset_mix": {
+            "t91": 0.9,
+            "lichess": 0.05,
+            "puzzles": 0.05
+          },
+          "streaming": false,
+          "min_elo": 1600
+        },
+        "evaluation": {
+          "every": 5000,
+          "batch_size": 256,
+          "num_workers": 8,
+          "prior_elo_mean": 1500.0,
+          "prior_elo_std": 1000.0,
+          "elo_min": 200.0,
+          "elo_max": 3800.0,
+          "elo_step": 2.0
+        },
+        "tracking": {
+          "experiment_name": "ForecastEngine-SSL",
+          "tracking_uri": "sqlite:///mlflow.db",
+          "use_mlflow": true
+        }
+      },
+      "torch": "2.13.0+rocm10.0.0",
+      "hip": "7.15.26333",
+      "cuda": null,
+      "python": "3.14.4",
+      "device": "cuda",
+      "git_head": "9cd14de3645880b1771e76a2ce527245e60cbd7b\n",
+      "git_status": " M config/training_config.yaml\n M src/bumblebot_trainer/__main__.py\n M src/bumblebot_trainer/config/__init__.py\n M src/bumblebot_trainer/config/data_config.py\n M src/bumblebot_trainer/config/modeling_configs.py\n M src/bumblebot_trainer/config/training_config.py\n M src/bumblebot_trainer/data/game_datasets.py\n M src/bumblebot_trainer/data/iterable_datasets.py\n M src/bumblebot_trainer/data/ssl/datasets.py\n M src/bumblebot_trainer/data/ssl/utils.py\n M src/bumblebot_trainer/eval/evaluation.py\n M src/bumblebot_trainer/eval/tournament_evaluation.py\n M src/bumblebot_trainer/modeling/embedding.py\n M src/bumblebot_trainer/modeling/encoders/cfc.py\n M src/bumblebot_trainer/modeling/heads.py\n M src/bumblebot_trainer/modeling/model.py\n M src/bumblebot_trainer/modeling/ssl.py\n M src/bumblebot_trainer/training/ssl.py\n?? .vscode/\n?? AGENTS.md\n?? _plans/\n?? book.csv\n?? config/classification_config.yaml\n?? config/consortium_stockfish_evaluation.yaml\n?? config/lc0_tournament.yaml\n?? config/pv_finetuning_config.yaml\n?? config/pv_training_config.yaml\n?? config/tournament_config.yaml\n?? docs/\n?? mlflow.db\n?? mlruns.db\n?? src/bumblebot_trainer/benchmark_args.py\n?? src/bumblebot_trainer/benchmark_ssl.py\n?? src/bumblebot_trainer/benchmark_ssl_matrix.py\n?? src/bumblebot_trainer/kernels/\n?? src/bumblebot_trainer/ssl_experiments.py\n?? src/bumblebot_trainer/training/cached_ema.py\n?? src/bumblebot_trainer/training/grouped_muon.py\n?? src/bumblebot_trainer/training/ssl_performance.py\n?? src/bumblebot_trainer/training/ssl_step.py\n?? src/jupyter/\n?? src/scripts/\n?? tests/\n",
+      "diff_sha256": "80f4d0fb4d834804bd9999609a62986d843cd8ab92cede390abb551f91526b3b",
+      "source_sha256": "acce8697eb188370c4373175986e471e4a1cb15671b3e05b009fb3a42cfbb2ed",
+      "timing_excludes": [
+        "evaluation",
+        "checkpoint writes",
+        "MLflow"
+      ],
+      "synthetic_warning": "Resident mode measures shapes, not chess data or learning quality.",
+      "gpu": "AMD Radeon RX 7900 XTX",
+      "total_memory_bytes": 25753026560,
+      "architecture": "gfx1100",
+      "mode": "end-to-end",
+      "progress": 0.5,
+      "windows": [
+        {
+          "seconds": 30.875547491999896,
+          "optimizer_steps_per_second": 3.238808964469725,
+          "positions_per_second": 1658.2701898084993,
+          "step_p50_seconds": 0.3051999969482422,
+          "step_p95_seconds": 0.33496368713378905,
+          "host_submission_p50_seconds": 0.30512358850000965,
+          "loader_wait_seconds": 0.006677814993963693
+        },
+        {
+          "seconds": 30.719485997999982,
+          "optimizer_steps_per_second": 3.255262799856436,
+          "positions_per_second": 1666.6945535264952,
+          "step_p50_seconds": 0.30467408752441405,
+          "step_p95_seconds": 0.3165579162597656,
+          "host_submission_p50_seconds": 0.30470600300031947,
+          "loader_wait_seconds": 0.006780854994758556
+        },
+        {
+          "seconds": 30.694302402000176,
+          "optimizer_steps_per_second": 3.2579336285382907,
+          "positions_per_second": 1668.0620178116048,
+          "step_p50_seconds": 0.305149169921875,
+          "step_p95_seconds": 0.3200016159057617,
+          "host_submission_p50_seconds": 0.30498994150002545,
+          "loader_wait_seconds": 0.006780453994906566
+        }
+      ],
+      "warmup_steps": 500,
+      "measured_steps": 100,
+      "repeats": 3,
+      "dataset": {
+        "class": "MixedSSLDataset",
+        "length": 1100144250,
+        "components": [
+          {
+            "class": "T91GamesSSLDataset",
+            "length": 97065200,
+            "fingerprint": "a8bad5577ec05793",
+            "cache_file_count": 29
+          },
+          {
+            "class": "LichessStandardGamesSSLDataset",
+            "length": 1374422,
+            "fingerprint": "f4e81b388fdc91cd",
+            "cache_file_count": 17
+          },
+          {
+            "class": "LichessPuzzlesSSLDataset",
+            "length": 11574803,
+            "fingerprint": "bdc48655bb4024c6",
+            "cache_file_count": 16
+          }
+        ],
+        "weights": [
+          0.9,
+          0.05,
+          0.05
+        ]
+      },
+      "startup_seconds": 71.47898430199984,
+      "warmup_seconds": 157.31295332799982,
+      "final_loss": 10.748626708984375,
+      "peak_allocated_bytes": 12319144960,
+      "peak_reserved_bytes": 14799601664,
+      "compile_counters": {},
+      "total_seconds": 321.2145125949992
+    },
+    "triton-no-linear": {
+      "config": {
+        "type": "ssl",
+        "model": {
+          "hidden_size": 384,
+          "encoder_name": "cfc",
+          "encoder": {
+            "num_layers": 12,
+            "intermediate_size": 768,
+            "num_heads": 16,
+            "compressed_dim": 32,
+            "smolgen_dim": 128,
+            "gen_dim": 128
+          },
+          "input_size": 112,
+          "intermediate_size": 768
+        },
+        "predictor": {
+          "num_layers": 4,
+          "intermediate_size": 768,
+          "num_heads": 8
+        },
+        "training": {
+          "max_steps": 75000,
+          "batch_size": 512,
+          "learning_rate": 0.0003,
+          "warmup_steps": 1000,
+          "weight_decay": 1e-05,
+          "max_grad_norm": 2.0,
+          "seed": 34657,
+          "gradient_accumulation_steps": 1,
+          "num_workers": 8,
+          "logdir": "logs",
+          "save_every": 10000,
+          "ema_decay": 0.999,
+          "name": "bumblebot-ssl",
+          "policy_loss_weight": 1.0,
+          "value_loss_weight": 1.0,
+          "ssl_loss_weight": 1.0,
+          "perceptive_loss_weight": 0.5,
+          "performance": {
+            "pooled_value": true,
+            "pooled_smolgen": true,
+            "batched_layer_indices": true,
+            "metric_every": 10,
+            "muon_backend": "standard",
+            "ema_backend": "standard",
+            "loss_backend": "eager",
+            "compile_components": [],
+            "kernels": {
+              "backend": "triton",
+              "regions": [
+                "norm",
+                "routing",
+                "attention",
+                "loss",
+                "activation",
+                "heads",
+                "predictor"
+              ]
+            }
+          },
+          "dropout_schedule": {
+            "min_dropout": 0.4,
+            "max_dropout": 0.4,
+            "convergence_rate": 0.1,
+            "policy_accuracy_threshold": 0.8,
+            "min_steps_between_updates": 50
+          }
+        },
+        "data": {
+          "min_moves": 20,
+          "max_prediction_depth": 10,
+          "encoding": "lc0",
+          "dataset_mix": {
+            "t91": 0.9,
+            "lichess": 0.05,
+            "puzzles": 0.05
+          },
+          "streaming": false,
+          "min_elo": 1600
+        },
+        "evaluation": {
+          "every": 5000,
+          "batch_size": 256,
+          "num_workers": 8,
+          "prior_elo_mean": 1500.0,
+          "prior_elo_std": 1000.0,
+          "elo_min": 200.0,
+          "elo_max": 3800.0,
+          "elo_step": 2.0
+        },
+        "tracking": {
+          "experiment_name": "ForecastEngine-SSL",
+          "tracking_uri": "sqlite:///mlflow.db",
+          "use_mlflow": true
+        }
+      },
+      "torch": "2.13.0+rocm10.0.0",
+      "hip": "7.15.26333",
+      "cuda": null,
+      "python": "3.14.4",
+      "device": "cuda",
+      "git_head": "9cd14de3645880b1771e76a2ce527245e60cbd7b\n",
+      "git_status": " M config/training_config.yaml\n M src/bumblebot_trainer/__main__.py\n M src/bumblebot_trainer/config/__init__.py\n M src/bumblebot_trainer/config/data_config.py\n M src/bumblebot_trainer/config/modeling_configs.py\n M src/bumblebot_trainer/config/training_config.py\n M src/bumblebot_trainer/data/game_datasets.py\n M src/bumblebot_trainer/data/iterable_datasets.py\n M src/bumblebot_trainer/data/ssl/datasets.py\n M src/bumblebot_trainer/data/ssl/utils.py\n M src/bumblebot_trainer/eval/evaluation.py\n M src/bumblebot_trainer/eval/tournament_evaluation.py\n M src/bumblebot_trainer/modeling/embedding.py\n M src/bumblebot_trainer/modeling/encoders/cfc.py\n M src/bumblebot_trainer/modeling/heads.py\n M src/bumblebot_trainer/modeling/model.py\n M src/bumblebot_trainer/modeling/ssl.py\n M src/bumblebot_trainer/training/ssl.py\n?? .vscode/\n?? AGENTS.md\n?? _plans/\n?? book.csv\n?? config/classification_config.yaml\n?? config/consortium_stockfish_evaluation.yaml\n?? config/lc0_tournament.yaml\n?? config/pv_finetuning_config.yaml\n?? config/pv_training_config.yaml\n?? config/tournament_config.yaml\n?? docs/\n?? mlflow.db\n?? mlruns.db\n?? src/bumblebot_trainer/benchmark_args.py\n?? src/bumblebot_trainer/benchmark_ssl.py\n?? src/bumblebot_trainer/benchmark_ssl_matrix.py\n?? src/bumblebot_trainer/kernels/\n?? src/bumblebot_trainer/ssl_experiments.py\n?? src/bumblebot_trainer/training/cached_ema.py\n?? src/bumblebot_trainer/training/grouped_muon.py\n?? src/bumblebot_trainer/training/ssl_performance.py\n?? src/bumblebot_trainer/training/ssl_step.py\n?? src/jupyter/\n?? src/scripts/\n?? tests/\n",
+      "diff_sha256": "80f4d0fb4d834804bd9999609a62986d843cd8ab92cede390abb551f91526b3b",
+      "source_sha256": "acce8697eb188370c4373175986e471e4a1cb15671b3e05b009fb3a42cfbb2ed",
+      "timing_excludes": [
+        "evaluation",
+        "checkpoint writes",
+        "MLflow"
+      ],
+      "synthetic_warning": "Resident mode measures shapes, not chess data or learning quality.",
+      "gpu": "AMD Radeon RX 7900 XTX",
+      "total_memory_bytes": 25753026560,
+      "architecture": "gfx1100",
+      "mode": "end-to-end",
+      "progress": 0.5,
+      "windows": [
+        {
+          "seconds": 29.48351172100047,
+          "optimizer_steps_per_second": 3.3917262280792744,
+          "positions_per_second": 1736.5638287765885,
+          "step_p50_seconds": 0.2906839141845703,
+          "step_p95_seconds": 0.31275020294189454,
+          "host_submission_p50_seconds": 0.2906993970000258,
+          "loader_wait_seconds": 0.0071068430042942055
+        },
+        {
+          "seconds": 29.271752583000307,
+          "optimizer_steps_per_second": 3.416262819127387,
+          "positions_per_second": 1749.126563393222,
+          "step_p50_seconds": 0.2910588836669922,
+          "step_p95_seconds": 0.2964192169189453,
+          "host_submission_p50_seconds": 0.29106629800025985,
+          "loader_wait_seconds": 0.007256113000039477
+        },
+        {
+          "seconds": 29.437032628999987,
+          "optimizer_steps_per_second": 3.3970815353679598,
+          "positions_per_second": 1739.3057461083954,
+          "step_p50_seconds": 0.2912514953613281,
+          "step_p95_seconds": 0.31094118347167965,
+          "host_submission_p50_seconds": 0.291205477999938,
+          "loader_wait_seconds": 0.007401091999781784
+        }
+      ],
+      "warmup_steps": 500,
+      "measured_steps": 100,
+      "repeats": 3,
+      "dataset": {
+        "class": "MixedSSLDataset",
+        "length": 1100144250,
+        "components": [
+          {
+            "class": "T91GamesSSLDataset",
+            "length": 97065200,
+            "fingerprint": "a8bad5577ec05793",
+            "cache_file_count": 29
+          },
+          {
+            "class": "LichessStandardGamesSSLDataset",
+            "length": 1374422,
+            "fingerprint": "f4e81b388fdc91cd",
+            "cache_file_count": 17
+          },
+          {
+            "class": "LichessPuzzlesSSLDataset",
+            "length": 11574803,
+            "fingerprint": "bdc48655bb4024c6",
+            "cache_file_count": 16
+          }
+        ],
+        "weights": [
+          0.9,
+          0.05,
+          0.05
+        ]
+      },
+      "startup_seconds": 67.76474836099987,
+      "warmup_seconds": 151.46084902799976,
+      "final_loss": 10.741974830627441,
+      "peak_allocated_bytes": 10320245760,
+      "peak_reserved_bytes": 12916359168,
+      "compile_counters": {},
+      "total_seconds": 307.52803067200057,
+      "kernels": {
+        "backend": "triton",
+        "calls": {
+          "norm": 98400,
+          "activation": 23200,
+          "attention": 19200,
+          "loss": 6400,
+          "heads": 4800,
+          "routing": 19200,
+          "predictor": 4000
+        },
+        "fallbacks": {},
+        "dropout_rng_version": 1,
+        "auto_promoted_regions": []
+      }
+    }
+  },
+  "limitations": [
+    "NVIDIA not tested",
+    "paired-seed learning-quality campaign not run",
+    "auto dispatch has no promoted entries",
+    "generated Smolgen bias and fully fused optimizer updates remain experiments"
+  ],
+  "diagnostic_runs": {
+    "screen": "/tmp/ssl-kernels/expanded-screen",
+    "batch_specialization_diagnostics": "/tmp/ssl-kernels/final-validation",
+    "residual_specialization_fix": "/tmp/ssl-kernels/final-validation-r2",
+    "fully_batch_independent_200_warmup": "/tmp/ssl-kernels/final-validation-r3"
+  }
+}
