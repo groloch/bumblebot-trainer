@@ -3,6 +3,7 @@ from .tracking_config import TrackingConfig
 from .modeling_configs import (
     CFCEncoderConfig,
     CFEncoderConfig,
+    LoopedEncoderConfig,
     EncoderConfig,
     ModelConfig,
     PredictorConfig,

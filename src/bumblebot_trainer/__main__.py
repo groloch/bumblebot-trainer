@@ -10,11 +10,12 @@ COMMANDS = {'evaluate', 'tournament', 'stockfish-eval', 'export'}
 def main(config_path: str):
     config = load_config_file(config_path)
     training_type = config['type']
-    from .training import Trainer, SSLTrainer, PVTrainer, ClassificationTrainer
+    from .training import Trainer, SSLTrainer, PVTrainer, LoopedPVTrainer, ClassificationTrainer
     trainers: dict[str, type[Trainer]] = {
         'ssl': SSLTrainer,
         'pv': PVTrainer,
         'pv_finetune': PVTrainer,
+        'looped': LoopedPVTrainer,
         'classification': ClassificationTrainer,
     }
     if training_type not in trainers:

@@ -84,14 +84,17 @@ class PVTrainer(Trainer):
         self.tracking_config = TrackingConfig(**config['tracking'])
         self.eval_config = EvaluationConfig(**config.get('evaluation', {}))
 
+    def _make_model(self):
+        self.model_config = SSLModelConfig(**vars(build_model_config(self.model_config_dict)))
+        return SSLChessModel(self.model_config, label_smoothing=0.2)
+
     def _build_model(self):
         source = self.resume_config if self.resume_config is not None else self.pretrained_config
         checkpoint = source.get('checkpoint') if source is not None else None
         if self.resume_config is not None and not checkpoint:
             raise ValueError('resume.checkpoint is required')
         # label_smoothing = 0.2 if checkpoint is None else 0
-        self.model_config = SSLModelConfig(**vars(build_model_config(self.model_config_dict)))
-        self.model = SSLChessModel(self.model_config, label_smoothing=0.2)
+        self.model = self._make_model()
 
         if checkpoint is not None:
             checkpoint_path = checkpoint
@@ -301,9 +304,7 @@ class PVTrainer(Trainer):
             mlflow.end_run()
         self.ckpt(training_state=False)
 
-    def run(self):
-        self.model.train()
-
+    def _build_evaluators(self):
         print('Loading puzzle evaluation dataset')
         self.evaluator = PuzzleEvaluator(
             model=self.model,
@@ -323,6 +324,27 @@ class PVTrainer(Trainer):
             logdir=self.logdir,
             min_moves=self.data_config['min_moves'],
         )
+
+    def _run_evaluation(self, step, pbar):
+        eval_metrics = self.evaluator.run(step)
+        pbar.write(
+            f'[step {step}] puzzle Elo: {eval_metrics["puzzle/elo"]:.0f} '
+            f'± {eval_metrics["puzzle/elo_std"]:.0f} | '
+            f'solved: {eval_metrics["puzzle/solved_rate"]:.2%} | '
+            f'move accuracy: {eval_metrics["puzzle/move_accuracy"]:.2%}'
+        )
+        t91_metrics = self.t91_evaluator.run(step)
+        pbar.write(
+            f'[step {step}] t91 top-1: {t91_metrics["t91/policy/accuracy"]:.2%} | '
+            f'top-3: {t91_metrics["t91/policy/top3_accuracy"]:.2%} | '
+            f'wdl loss: {t91_metrics["t91/value/wdl_loss"]:.4f} | '
+            f'q mae: {t91_metrics["t91/qvalue/mae"]:.4f} | '
+            f'q cpl: {t91_metrics["t91/qvalue/centipawn_loss"]:.1f}'
+        )
+
+    def run(self):
+        self.model.train()
+        self._build_evaluators()
 
         self._optimizer_zero_grad(set_to_none=True)
         gradient_accumulation_steps = self.training_config['gradient_accumulation_steps']
@@ -403,21 +425,7 @@ class PVTrainer(Trainer):
             pbar.update(1)
 
             if step % self.eval_config.every == 0:
-                eval_metrics = self.evaluator.run(step)
-                pbar.write(
-                    f'[step {step}] puzzle Elo: {eval_metrics["puzzle/elo"]:.0f} '
-                    f'± {eval_metrics["puzzle/elo_std"]:.0f} | '
-                    f'solved: {eval_metrics["puzzle/solved_rate"]:.2%} | '
-                    f'move accuracy: {eval_metrics["puzzle/move_accuracy"]:.2%}'
-                )
-                t91_metrics = self.t91_evaluator.run(step)
-                pbar.write(
-                    f'[step {step}] t91 top-1: {t91_metrics["t91/policy/accuracy"]:.2%} | '
-                    f'top-3: {t91_metrics["t91/policy/top3_accuracy"]:.2%} | '
-                    f'wdl loss: {t91_metrics["t91/value/wdl_loss"]:.4f} | '
-                    f'q mae: {t91_metrics["t91/qvalue/mae"]:.4f} | '
-                    f'q cpl: {t91_metrics["t91/qvalue/centipawn_loss"]:.1f}'
-                )
+                self._run_evaluation(step, pbar)
 
             if step >= 100 and step % 10 == 0:
                 pbar.set_description(

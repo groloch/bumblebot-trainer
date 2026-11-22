@@ -24,6 +24,10 @@ class CFCEncoderConfig(CFEncoderConfig):
             raise ValueError('model.encoder.layer_dropout_max must be in [0, 1)')
 
 @dataclass
+class LoopedEncoderConfig(CFCEncoderConfig):
+    pass
+
+@dataclass
 class PredictorConfig(EncoderConfig):
     pass
 

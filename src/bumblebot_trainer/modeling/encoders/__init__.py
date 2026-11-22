@@ -1,15 +1,15 @@
 from .encoder import EncoderOutput, Encoder, BertEncoder, CNNEncoder
-
 from .cf import CFEncoder
-
 from .cfc import CFCEncoder
+from .looped import LoopedEncoder
 
 
 _encoder_mapping = {
     'bert': BertEncoder,
     'cnn': CNNEncoder,
     'cf': CFEncoder,
-    'cfc': CFCEncoder
+    'cfc': CFCEncoder,
+    'looped': LoopedEncoder
 }
 
 

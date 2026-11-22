@@ -6,7 +6,7 @@ import torch
 import chess
 
 
-from .config import CFCEncoderConfig, CFEncoderConfig, EncoderConfig, ModelConfig
+from .config import CFCEncoderConfig, CFEncoderConfig, EncoderConfig, LoopedEncoderConfig, ModelConfig
 
 
 class ChessConstants:
@@ -172,7 +172,9 @@ def build_model_config(model_config_dict: dict) -> ModelConfig:
     encoder_name = model_dict['encoder_name']
     encoder_kwargs = model_dict.pop('encoder')
 
-    if encoder_name == 'cfc':
+    if encoder_name == 'looped':
+        encoder_config = LoopedEncoderConfig(hidden_size=hidden_size, **encoder_kwargs)
+    elif encoder_name == 'cfc':
         encoder_config = CFCEncoderConfig(hidden_size=hidden_size, **encoder_kwargs)
     elif encoder_name == 'cf':
         encoder_config = CFEncoderConfig(hidden_size=hidden_size, **encoder_kwargs)
