@@ -62,7 +62,7 @@ def _default_output_path(logdir: Path, training_name: str, output_path: str | No
 
 def _load_chess_model_from_run(logdir: Path, checkpoint_path: str | None):
     config_path = _find_config_path(logdir)
-    config = load_config_file(str(config_path))
+    config = load_config_file(str(config_path), archived_run=True)
 
     run_type = config['type']
     if run_type not in ('pv', 'pvtuner'):

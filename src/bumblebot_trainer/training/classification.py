@@ -8,7 +8,7 @@ from torch.optim.lr_scheduler import LambdaLR
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from ..config import CFEncoderConfig, SSLModelConfig, TrackingConfig
+from ..config import SSLModelConfig, TrackingConfig
 from ..data import T91GamesDataset
 from ..modeling import PositionClassificationHeads, SSLChessModel
 from ..modeling.utils import load_model_state_dict
@@ -19,7 +19,7 @@ from ..tracking.metrics import (
     multiclass_confusion_matrix,
     multiclass_f1_from_confusion_matrix,
 )
-from .utils import init_logdir, init_run, wsd_schedule, Trainer
+from .utils import build_model_config, init_logdir, init_run, wsd_schedule, Trainer
 
 
 class ClassificationTrainer(Trainer):
@@ -47,16 +47,7 @@ class ClassificationTrainer(Trainer):
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     def _build_models(self):
-        model_config = copy.deepcopy(self.model_config_dict)
-        hidden_size = model_config['hidden_size']
-        encoder_config = CFEncoderConfig(
-            hidden_size=hidden_size,
-            **model_config.pop('encoder'),
-        )
-        model_config = SSLModelConfig(
-            encoder_config=encoder_config,
-            **model_config,
-        )
+        model_config = SSLModelConfig(**vars(build_model_config(self.model_config_dict)))
         self.base_model = SSLChessModel(model_config)
 
         for param in self.base_model.parameters():
@@ -73,10 +64,8 @@ class ClassificationTrainer(Trainer):
             state = state['state_dict']
         load_model_state_dict(self.base_model, state)
         self.base_model.requires_grad_(False)
-        if hasattr(self.base_model.encoder, 'layer_dropout'):
-            self.base_model.encoder.layer_dropout = False
 
-        self.heads = PositionClassificationHeads(hidden_size)
+        self.heads = PositionClassificationHeads(model_config.hidden_size)
 
     def _load_datasets(self):
         dataset = T91GamesDataset(

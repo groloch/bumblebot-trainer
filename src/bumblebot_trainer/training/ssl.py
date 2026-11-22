@@ -12,6 +12,7 @@ from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 import mlflow
 
 from .utils import (
+    build_model_config,
     init_logdir,
     init_run,
     model_parameters,
@@ -44,7 +45,6 @@ from ..tracking.metrics import (
 from ..config import (
     TrainingConfig,
     SSLModelConfig,
-    CFEncoderConfig,
     SSLDataConfig,
     PredictorConfig,
     TrackingConfig,
@@ -200,10 +200,7 @@ class SSLTrainer(Trainer):
         dropout_schedule_cfg = DropoutScheduleConfig(**config['training'].pop('dropout_schedule'))
         self.training_config = TrainingConfig(dropout_schedule=dropout_schedule_cfg, **config['training'])
 
-        hidden_size = config['model']['hidden_size']
-        encoder_config = CFEncoderConfig(hidden_size=hidden_size, **config['model'].pop('encoder'))
-
-        self.model_config = SSLModelConfig(encoder_config=encoder_config, **config['model'])
+        self.model_config = SSLModelConfig(**vars(build_model_config(config['model'])))
 
         self.predictor_config = PredictorConfig(hidden_size=self.model_config.hidden_size, **config['predictor'])
         self.tracking_config = TrackingConfig(**config['tracking'])

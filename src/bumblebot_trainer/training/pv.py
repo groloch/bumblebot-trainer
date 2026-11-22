@@ -10,11 +10,9 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from ..config import (
-    CFEncoderConfig, EncoderConfig,
     EvaluationConfig,
     SSLModelConfig,
     TrackingConfig,
-    TrainingConfig
 )
 from ..data import (
     CombinedPositionDataset,
@@ -39,7 +37,7 @@ from ..tracking.metrics import (
     accuracy_stats,
     topk_accuracy_stats,
 )
-from .utils import init_logdir, init_run, model_parameters, wsd_schedule, Trainer
+from .utils import build_model_config, init_logdir, init_run, model_parameters, wsd_schedule, Trainer
 
 
 class PVTrainer(Trainer):
@@ -87,26 +85,12 @@ class PVTrainer(Trainer):
         self.eval_config = EvaluationConfig(**config.get('evaluation', {}))
 
     def _build_model(self):
-        model_config = copy.deepcopy(self.model_config_dict)
-        hidden_size = model_config['hidden_size']
-        encoder_config = CFEncoderConfig(
-            hidden_size=hidden_size,
-            **model_config.pop('encoder'),
-        )
-        # encoder_config = EncoderConfig(
-        #     hidden_size=hidden_size,
-
-        # )
-        self.model_config = SSLModelConfig(
-            encoder_config=encoder_config,
-            **model_config,
-        )
-
         source = self.resume_config if self.resume_config is not None else self.pretrained_config
         checkpoint = source.get('checkpoint') if source is not None else None
         if self.resume_config is not None and not checkpoint:
             raise ValueError('resume.checkpoint is required')
         # label_smoothing = 0.2 if checkpoint is None else 0
+        self.model_config = SSLModelConfig(**vars(build_model_config(self.model_config_dict)))
         self.model = SSLChessModel(self.model_config, label_smoothing=0.2)
 
         if checkpoint is not None:
@@ -123,13 +107,6 @@ class PVTrainer(Trainer):
             load_model_state_dict(self.model, state)
             self.checkpoint_path = checkpoint_path
             print(f'Loaded model weights from {checkpoint_path}')
-
-        if (
-            checkpoint is not None
-            and self.resume_config is None
-            and hasattr(self.model.encoder, 'layer_dropout')
-        ):
-            self.model.encoder.layer_dropout = False
 
     def _load_datasets(self):
         if 'dataset_mix' in self.data_config:

@@ -170,6 +170,7 @@ class EncoderLayer(nn.Module):
             smolgen_dim: int,
             gen_dim: int,
             n_layers: int,
+            layer_dropout_max: float = 0.4,
             **kwargs):
         super().__init__()
         self.hidden_size = hidden_size
@@ -186,7 +187,7 @@ class EncoderLayer(nn.Module):
         )
         self.ffn = FFN(hidden_size, intermediate_size)
 
-        self.max_dropout = 0.4
+        self.max_dropout = layer_dropout_max
         self.n_layers = n_layers
 
     def _select_indices(self, x, layer_idx, progress):
@@ -210,11 +211,9 @@ class EncoderLayer(nn.Module):
             for key in ('legal', 'history'):
                 selected_kwargs[key] = torch.index_select(kwargs[key], 0, selected_indices)
             updated = self.ffn(self.mha(selected, shared_gen, **selected_kwargs))
-            # updated = self.mha(self.ffn(selected), shared_gen, **selected_kwargs)
             return x.index_copy(0, selected_indices, updated)
 
         return self.ffn(self.mha(x, shared_gen, **kwargs))
-        # return self.mha(self.ffn(x), shared_gen, **kwargs)
 
 
 class CFCEncoder(Encoder):

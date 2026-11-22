@@ -6,7 +6,7 @@ import torch
 import chess
 
 
-from .config import ModelConfig, EncoderConfig, CFEncoderConfig
+from .config import CFCEncoderConfig, CFEncoderConfig, EncoderConfig, ModelConfig
 
 
 class ChessConstants:
@@ -154,9 +154,15 @@ def normalize_config(config: dict) -> dict:
     return config
 
 
-def load_config_file(config_path: str) -> dict:
+def load_config_file(config_path: str, *, archived_run: bool = False) -> dict:
     with open(config_path, 'r') as f:
         config = yaml.safe_load(f)
+
+    model = config.get('model', {})
+    if archived_run and model.get('encoder_name') == 'cfc':
+        # Older run configs are loaded for inference, where dropout is inactive.
+        model['encoder'].setdefault('layer_dropout_max', 0.0)
+
     return normalize_config(config)
 
 
@@ -166,7 +172,9 @@ def build_model_config(model_config_dict: dict) -> ModelConfig:
     encoder_name = model_dict['encoder_name']
     encoder_kwargs = model_dict.pop('encoder')
 
-    if encoder_name in ('cf', 'cfc'):
+    if encoder_name == 'cfc':
+        encoder_config = CFCEncoderConfig(hidden_size=hidden_size, **encoder_kwargs)
+    elif encoder_name == 'cf':
         encoder_config = CFEncoderConfig(hidden_size=hidden_size, **encoder_kwargs)
     else:
         encoder_config = EncoderConfig(hidden_size=hidden_size, **encoder_kwargs)

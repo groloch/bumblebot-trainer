@@ -106,7 +106,7 @@ def load_run_config(logdir: Path) -> dict:
         raise RuntimeError(
             f'Expected one config YAML file in {logdir}, found: {names}'
         )
-    return load_config_file(str(config_paths[0]))
+    return load_config_file(str(config_paths[0]), archived_run=True)
 
 
 def encode_position(board, encoding: str) -> dict:

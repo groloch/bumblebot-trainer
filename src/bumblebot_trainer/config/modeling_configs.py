@@ -14,6 +14,15 @@ class CFEncoderConfig(EncoderConfig):
     smolgen_dim: int
     gen_dim: int
 
+
+@dataclass
+class CFCEncoderConfig(CFEncoderConfig):
+    layer_dropout_max: float
+
+    def __post_init__(self):
+        if not 0.0 <= self.layer_dropout_max < 1.0:
+            raise ValueError('model.encoder.layer_dropout_max must be in [0, 1)')
+
 @dataclass
 class PredictorConfig(EncoderConfig):
     pass
