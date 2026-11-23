@@ -17,3 +17,4 @@ _*.py
 *__pycache__/
 *.db
 *.csv
+/docs/
