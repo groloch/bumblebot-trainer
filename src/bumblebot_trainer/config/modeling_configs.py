@@ -25,7 +25,7 @@ class CFCEncoderConfig(CFEncoderConfig):
 
 @dataclass
 class LoopedEncoderConfig(CFCEncoderConfig):
-    pass
+    num_looped_layers: int
 
 @dataclass
 class PredictorConfig(EncoderConfig):
