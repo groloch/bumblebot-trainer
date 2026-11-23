@@ -19,3 +19,5 @@ _*.py
 *.db
 *.csv
 /docs/
+/_plans/
+/.vscode/
