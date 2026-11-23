@@ -67,8 +67,7 @@ class PolicyHead(nn.Module):
             attn.reshape(B, -1),
             promotion_logits.reshape(B, -1)
         ], dim=-1)
-
-        logits = logits / F.relu(self.t_proj(squares_embeddings.mean(dim=1, keepdim=False)))
+        logits = logits / F.softplus(self.t_proj(squares_embeddings.mean(dim=1, keepdim=False)), beta=0.5)
 
         if target is not None:
             loss = self.loss_fn(logits, target)
