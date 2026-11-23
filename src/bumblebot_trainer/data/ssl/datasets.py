@@ -2,6 +2,7 @@ import chess
 import numpy as np
 from torch.utils.data import Dataset, IterableDataset
 
+from ...config.evaluation_config import DEFAULT_T91_VALID_GAMES
 from ..game_datasets import (
     LichessPuzzlesDataset,
     LichessStandardGamesDataset,
@@ -271,8 +272,9 @@ class T91GamesSSLDataset(T91GamesDataset):
     """Dataset of lc0 self-play games used for the SSL pipeline only. It provides two positions from
     one game and the move sequence between the two, plus dense policy, WDL, and qvalue targets.
     """
-    def __init__(self, min_moves: int, max_prediction_depth: int, encoding: str):
-        super().__init__(min_moves, encoding)
+    def __init__(self, min_moves: int, max_prediction_depth: int, encoding: str,
+                 num_valid_games: int = DEFAULT_T91_VALID_GAMES):
+        super().__init__(min_moves, encoding, num_valid_games=num_valid_games)
         self.max_prediction_depth = max_prediction_depth
 
         self.dataset = self.dataset.filter(
@@ -334,9 +336,10 @@ class T91GamesIterableSSLDataset(T91GamesIterableDataset):
             encoding: str,
             shuffle_buffer_size: int = 128,
             seed: int = 0,
-            num_workers: int = 0
+            num_workers: int = 0,
+            num_valid_games: int = DEFAULT_T91_VALID_GAMES,
         ):
-        super().__init__(min_moves, encoding, shuffle_buffer_size, seed, num_workers)
+        super().__init__(min_moves, encoding, shuffle_buffer_size, seed, num_workers, num_valid_games)
         self.max_prediction_depth = max_prediction_depth
 
     def _policy_nodes(self, board, policy):

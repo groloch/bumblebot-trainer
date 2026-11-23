@@ -3,11 +3,10 @@ import numpy as np
 import torch
 import chess, chess.pgn
 from datasets import Dataset, load_dataset
-from huggingface_hub import HfFileSystem
-import pyarrow as pa
-import pyarrow.parquet as pq
 
+from ..config.evaluation_config import DEFAULT_T91_VALID_GAMES
 from .position_datasets import PositionDataset
+from .t91 import T91_REPO_ID, exclude_t91_validation_games, load_t91_tail
 from .utils import (
     san_to_uci,
     process_item,
@@ -16,7 +15,6 @@ from .utils import (
     encode_board,
     get_move_id,
     get_game_phase,
-    T91_REPO_ID,
     WdlDataset
 )
 
@@ -121,7 +119,8 @@ class T91GamesDataset(GamePositionDataset, WdlDataset):
             self,
             min_moves: int,
             encoding: str,
-            tag: str = 'all'):
+            tag: str = 'all',
+            num_valid_games: int = DEFAULT_T91_VALID_GAMES):
         super().__init__(min_moves, encoding)
         WdlDataset.__init__(self)
         print('Preparing T91GamesDataset')
@@ -139,6 +138,7 @@ class T91GamesDataset(GamePositionDataset, WdlDataset):
             T91_REPO_ID,
             split='train',
         )
+        self.dataset = exclude_t91_validation_games(self.dataset, num_valid_games, num_proc=28)
 
         self.dataset = self.dataset.map(
             lambda x: {**x, 'game_length': len(x['movelist'].split(' '))-min_moves},
@@ -226,44 +226,13 @@ class T91GamesDataset(GamePositionDataset, WdlDataset):
         return sample
 
 
-def _load_t91_eval_tail(num_games):
-    """Read the last games using HTTP ranges for only the required row groups."""
-    if num_games <= 0:
-        raise ValueError('num_games must be positive')
-    filesystem = HfFileSystem()
-    shards = sorted(filesystem.glob(f'datasets/{T91_REPO_ID}/data/*.parquet'))
-    if not shards:
-        raise ValueError(f'No T91 parquet shards found in {T91_REPO_ID}/data')
-
-    columns = ['fen', 'movelist', 'policies', 'qvalues', 'dvalues']
-    tables = []
-    remaining = num_games
-    for shard in reversed(shards):
-        # Disable read-ahead: a small validation split must not fetch a full shard.
-        with filesystem.open(shard, 'rb', cache_type='none') as source:
-            parquet = pq.ParquetFile(source, pre_buffer=False)
-            for group_idx in reversed(range(parquet.num_row_groups)):
-                table = parquet.read_row_group(group_idx, columns=columns)
-                take = min(remaining, table.num_rows)
-                if take:
-                    tables.append(table.slice(table.num_rows - take, take))
-                    remaining -= take
-                if remaining == 0:
-                    break
-        if remaining == 0:
-            break
-    if not tables:
-        raise ValueError('T91 parquet shards contain no games')
-    return Dataset(pa.concat_tables(list(reversed(tables))))
-
-
 class T91GamesEvalDataset(PositionDataset, WdlDataset):
     """T91 self-play games (lc0 dense policy/WDL/qvalue targets) with a held-out
     valid split carved out by game indices.
 
     Reserves the last `num_games` game indices as the valid split. Evaluation
-    reads only the tail parquet row groups needed for those games; streamed
-    training datasets are left untouched. In 'eval' mode every position
+    reads only the tail parquet row groups needed for those games. Training
+    datasets exclude those game identities. In 'eval' mode every position
     of those games is served, deterministically (flat index -> (game, position)),
     so evaluation is reproducible across runs. In 'train' mode each item samples
     a random position of a game drawn from the non-valid games, with
@@ -274,7 +243,7 @@ class T91GamesEvalDataset(PositionDataset, WdlDataset):
             min_moves: int,
             encoding: str,
             mode: str = 'eval',
-            num_games: int = 500,
+            num_games: int = DEFAULT_T91_VALID_GAMES,
             samples_per_game: int = 10,
         ):
         super().__init__(encoding)
@@ -288,7 +257,7 @@ class T91GamesEvalDataset(PositionDataset, WdlDataset):
         self.samples_per_game = samples_per_game
 
         if self.mode == 'eval':
-            self.dataset = _load_t91_eval_tail(num_games)
+            self.dataset = Dataset(load_t91_tail(num_games))
             self.num_valid_games = len(self.dataset)
             self.num_games = self.num_valid_games
             counts = [
@@ -306,8 +275,8 @@ class T91GamesEvalDataset(PositionDataset, WdlDataset):
         else:
             dataset = load_dataset(T91_REPO_ID, split='train')
             self.num_valid_games = min(num_games, len(dataset))
-            self.num_games = len(dataset) - self.num_valid_games
-            self.dataset = dataset.select(range(self.num_games))
+            self.dataset = exclude_t91_validation_games(dataset, num_games, num_proc=28)
+            self.num_games = len(self.dataset)
 
     def __len__(self):
         if self.mode == 'eval':

@@ -121,6 +121,7 @@ class PVTrainer(Trainer):
             min_moves=self.data_config['min_moves'],
             encoding=self.data_config['encoding'],
             tag=tag,
+            num_valid_games=self.eval_config.t91_valid_games,
         )
         if tag == 'tactical':
             puzzle_dataset = LichessPuzzlesDataset(
@@ -169,6 +170,8 @@ class PVTrainer(Trainer):
             dataset_kwargs = {'encoding': self.data_config['encoding']}
             if name in ('t91', 'lichess'):
                 dataset_kwargs['min_moves'] = self.data_config['min_moves']
+            if name == 't91':
+                dataset_kwargs['num_valid_games'] = self.eval_config.t91_valid_games
             if name == 't91' and not streaming:
                 dataset_kwargs['tag'] = self.data_config.get('tag', 'all')
             if name == 'lichess' and streaming:

@@ -10,11 +10,6 @@ from ..utils import eval_to_playerwinpercent, get_move_id, ChessConstants
 
 from typing import Literal, Optional
 
-# Hugging Face dataset repo with the lc0 T91 self-play games (parquet shards
-# under data/, train split; columns: fen, movelist, policies, qvalues, dvalues).
-T91_REPO_ID = 'groloch/lc0_selfplay_games'
-
-
 @dataclass
 class VariationNode:
     """Helper for distributional policy targets.

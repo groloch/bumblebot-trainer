@@ -294,6 +294,8 @@ class SSLTrainer(Trainer):
             }
             if name in ('t91', 'lichess'):
                 dataset_kwargs['min_moves'] = self.data_config.min_moves
+            if name == 't91':
+                dataset_kwargs['num_valid_games'] = self.eval_config.t91_valid_games
             if name == 'lichess' and self.data_config.streaming:
                 dataset_kwargs['min_elo'] = self.data_config.min_elo
 

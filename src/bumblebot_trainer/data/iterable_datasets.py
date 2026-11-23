@@ -8,12 +8,13 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.dataset as arrow_dataset
 
+from ..config.evaluation_config import DEFAULT_T91_VALID_GAMES
+from .t91 import T91_COLUMNS, T91_REPO_ID, exclude_t91_validation_games
 from .utils import (
     process_item,
     VariationNode,
     san_to_uci,
     get_lichess_files_for_year,
-    T91_REPO_ID,
     WdlDataset
 )
 
@@ -122,7 +123,8 @@ class T91GamesIterableDataset(IterablePositionDataset, WdlDataset):
             encoding: str,
             shuffle_buffer_size: int = 128,
             seed: int = 0,
-            num_workers: int = 0
+            num_workers: int = 0,
+            num_valid_games: int = DEFAULT_T91_VALID_GAMES,
         ):
         super().__init__(encoding)
         WdlDataset.__init__(self)
@@ -131,7 +133,7 @@ class T91GamesIterableDataset(IterablePositionDataset, WdlDataset):
 
         self.dataset = load_dataset(
             T91_REPO_ID,
-            columns=['fen', 'movelist', 'policies', 'qvalues', 'dvalues'],
+            columns=T91_COLUMNS,
             split='train',
             streaming=True,
             batch_size=32,
@@ -143,6 +145,7 @@ class T91GamesIterableDataset(IterablePositionDataset, WdlDataset):
         # Do this before shuffle so HF can assign disjoint shards to each worker.
         if self.dataset.num_shards < num_workers:
             self.dataset = self.dataset.reshard()
+        self.dataset = exclude_t91_validation_games(self.dataset, num_valid_games, batch_size=32)
         self.dataset = self.dataset.shuffle(
             seed=seed, buffer_size=shuffle_buffer_size, max_buffer_input_shards=1,
         )

@@ -113,7 +113,10 @@ class SSLDataLoaderTests(unittest.TestCase):
             self.assertEqual(files.call_args.kwargs['limit'], 40)
 
     def test_streaming_does_not_scan_all_parquet_metadata(self):
-        with patch('bumblebot_trainer.data.iterable_datasets.load_dataset') as load:
+        with patch('bumblebot_trainer.data.iterable_datasets.load_dataset') as load, patch(
+            'bumblebot_trainer.data.iterable_datasets.exclude_t91_validation_games',
+            side_effect=lambda dataset, *args, **kwargs: dataset,
+        ):
             load.return_value.num_shards = 23
             T91GamesIterableDataset(min_moves=20, encoding='lc0', num_workers=8)
             load.return_value.reshard.assert_not_called()
@@ -131,7 +134,10 @@ class SSLDataLoaderTests(unittest.TestCase):
                                   streaming=True, batch_size=32)
             self.assertEqual(stream.num_shards, 2)
             with patch('bumblebot_trainer.data.iterable_datasets.load_dataset',
-                       return_value=stream):
+                       return_value=stream), patch(
+                'bumblebot_trainer.data.iterable_datasets.exclude_t91_validation_games',
+                side_effect=lambda dataset, *args, **kwargs: dataset,
+            ):
                 dataset = T91GamesIterableDataset(20, 'lc0', num_workers=8)
             self.assertGreaterEqual(dataset.dataset.num_shards, 8)
             loader = DataLoader(dataset.dataset, batch_size=None, num_workers=8,
@@ -139,11 +145,14 @@ class SSLDataLoaderTests(unittest.TestCase):
             self.assertEqual(sorted(row['id'] for row in loader), list(range(16)))
 
     def test_small_stream_is_resharded_before_shuffle(self):
-        with patch('bumblebot_trainer.data.iterable_datasets.load_dataset') as load:
+        with patch('bumblebot_trainer.data.iterable_datasets.load_dataset') as load, patch(
+            'bumblebot_trainer.data.iterable_datasets.exclude_t91_validation_games',
+        ) as exclude:
             load.return_value.num_shards = 2
             T91GamesIterableDataset(20, 'lc0', num_workers=8)
             load.return_value.reshard.assert_called_once_with()
-            load.return_value.reshard.return_value.shuffle.assert_called_once_with(
+            exclude.assert_called_once_with(load.return_value.reshard.return_value, 500, batch_size=32)
+            exclude.return_value.shuffle.assert_called_once_with(
                 seed=0, buffer_size=128, max_buffer_input_shards=1,
             )
             self.assertEqual(load.call_args.kwargs['batch_size'], 32)
