@@ -422,11 +422,14 @@ class LichessPuzzlesDataset(PositionDataset):
         turn = board.turn
         move_id = get_move_id(chess.Move.from_uci(uci_move), turn)
 
+        legal_move_ids = []
         mating_move_ids = []
         for move in list(board.legal_moves):
+            legal_move_id = get_move_id(move, turn)
+            legal_move_ids.append(legal_move_id)
             board.push(move)
             if board.is_checkmate():
-                mating_move_ids.append(get_move_id(move, turn))
+                mating_move_ids.append(legal_move_id)
             board.pop()
 
         acceptable_move_ids = sorted(set([move_id] + mating_move_ids))
@@ -444,7 +447,7 @@ class LichessPuzzlesDataset(PositionDataset):
 
         return (
             board_, move_id_, puzzle_idx_, rating_, extra_,
-            acceptable_move_ids_, confidence_move_ids_, tags,
+            acceptable_move_ids_, confidence_move_ids_, tags, sorted(legal_move_ids),
         )
 
 

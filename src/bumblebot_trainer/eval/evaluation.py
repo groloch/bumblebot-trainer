@@ -18,6 +18,7 @@ from .utils import (
     autocast,
     get_model_embeddings,
     make_dataloader,
+    padded_legal_logits,
     preserve_model_mode,
 )
 
@@ -38,7 +39,8 @@ def _collate_puzzle_batch(batch):
     acceptable_move_ids = _pad_move_ids([item[5] for item in batch])
     confidence_move_ids = _pad_move_ids([item[6] for item in batch])
     tag_masks = default_collate([item[7] for item in batch])
-    return (*samples, acceptable_move_ids, confidence_move_ids, tag_masks)
+    legal_move_ids = [item[8] for item in batch]
+    return (*samples, acceptable_move_ids, confidence_move_ids, tag_masks, legal_move_ids)
 
 
 def _mean_or_zero(total: float, count: int) -> float:
@@ -48,8 +50,7 @@ def _mean_or_zero(total: float, count: int) -> float:
 class PuzzleEvaluator:
     """Evaluation on puzzles from lichess.
 
-    Evaluates elo, move accuracy, solved rate (solving a puzzle requires several best moves to be
-    found, this is therefore different than move accuracy), confidence (best move predicted prob).
+    Evaluates elo, move accuracy, solved rate, and confidence from the policy over legal moves.
 
     Also measures those metrics by-theme (see LichessPuzzlesDataset for the selected themes).
     """
@@ -110,6 +111,7 @@ class PuzzleEvaluator:
             acceptable_move_ids,
             confidence_move_ids,
             tag_masks,
+            legal_move_id_lists,
         ) in pbar:
             tokens = tokens.to(self.device, non_blocking=True)
             acceptable_move_ids = acceptable_move_ids.to(self.device, non_blocking=True)
@@ -123,18 +125,16 @@ class PuzzleEvaluator:
             with autocast(self.device):
                 logits = self._policy_logits(tokens, **extra)
 
-            probabilities = torch.softmax(logits.float(), dim=-1)
-            predictions = logits.argmax(dim=-1)
+            legal_move_ids, _, legal_logits = padded_legal_logits(logits, legal_move_id_lists)
+            probabilities = torch.softmax(legal_logits, dim=-1)
+            predictions = legal_move_ids.gather(1, legal_logits.argmax(dim=-1, keepdim=True)).squeeze(1)
             correct = (
                 (predictions[:, None] == acceptable_move_ids)
                 .logical_and(acceptable_move_ids >= 0)
                 .any(dim=1)
             )
-            confidence_ids_valid = confidence_move_ids >= 0
-            confidence = (
-                probabilities.gather(1, confidence_move_ids.clamp_min(0))
-                * confidence_ids_valid
-            ).sum(dim=1)
+            confidence_moves = (legal_move_ids[:, :, None] == confidence_move_ids[:, None, :]).any(dim=-1)
+            confidence = (probabilities * confidence_moves).sum(dim=1)
 
             correct_np = correct.cpu().numpy()
             confidence_np = confidence.cpu().numpy()

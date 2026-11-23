@@ -5,14 +5,20 @@ from unittest.mock import patch
 
 import chess
 from datasets import load_dataset
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 from torch.utils.data import DataLoader
 
-from bumblebot_trainer.data.game_datasets import T91GamesDataset, T91GamesEvalDataset
+from bumblebot_trainer.config import EvaluationConfig
+from bumblebot_trainer.data.game_datasets import (
+    LichessPuzzlesDataset, T91GamesDataset, T91GamesEvalDataset,
+)
 from bumblebot_trainer.data.iterable_datasets import T91GamesIterableDataset
 from bumblebot_trainer.data.utils import encode_board
+from bumblebot_trainer.eval.evaluation import PuzzleEvaluator
+from bumblebot_trainer.utils import ChessConstants, get_move_id
 
 
 class DataEvaluationTests(unittest.TestCase):
@@ -73,3 +79,42 @@ class DataEvaluationTests(unittest.TestCase):
             self.assertEqual(list(mapped.dataset['movelist']), games[:3])
             self.assertEqual(list(eval_train.dataset['movelist']), games[:3])
             self.assertCountEqual([row['movelist'] for row in rows], games[:3])
+
+    def test_puzzles_rank_and_normalize_legal_moves_including_underpromotion(self):
+        dataset = object.__new__(LichessPuzzlesDataset)
+        dataset.encoding = 'custom_history'
+        dataset.split = 'valid'
+        dataset.TAGS = ('test',)
+        dataset.puzzle_lens = np.ones(2, dtype=np.int64)
+        dataset.puzzles_lengths = np.cumsum(dataset.puzzle_lens)
+        dataset.num_puzzles = dataset.len = 2
+        dataset.dataset = [
+            {'fen': chess.STARTING_FEN, 'moves': ['e2e4', 'e7e5'], 'rating': 1000, 'themes': []},
+            {'fen': '7K/8/8/8/8/8/p7/7k w - - 0 1', 'moves': ['h8g8', 'a2a1n'],
+             'rating': 1000, 'themes': []},
+        ]
+        logits = torch.zeros(2, ChessConstants.NUM_POLICY_CLASSES)
+        logits[:, 0] = 100  # a1a1 is always illegal
+        for i, row in enumerate(dataset.dataset):
+            target = get_move_id(chess.Move.from_uci(row['moves'][1]), chess.BLACK)
+            logits[i, target] = 2
+
+        with patch('bumblebot_trainer.eval.evaluation.LichessPuzzlesDataset', return_value=dataset):
+            evaluator = PuzzleEvaluator(
+                torch.nn.Identity(), EvaluationConfig(
+                    every=1, batch_size=2, num_workers=0, prior_elo_mean=1500,
+                    prior_elo_std=1000, elo_min=200, elo_max=3800, elo_step=2,
+                ),
+                'custom_history', torch.device('cpu'), use_mlflow=False,
+            )
+        with patch.object(evaluator, '_policy_logits', return_value=logits):
+            metrics = evaluator.run(step=0)
+
+        legal_probabilities = []
+        for row in dataset.dataset:
+            board = chess.Board(row['fen'], chess960=True)
+            board.push_uci(row['moves'][0])
+            legal_probabilities.append(np.exp(2) / (np.exp(2) + board.legal_moves.count() - 1))
+        self.assertEqual(metrics['puzzle/move_accuracy'], 1.0)
+        self.assertEqual(metrics['puzzle/solved_rate'], 1.0)
+        self.assertAlmostEqual(metrics['puzzle/confidence'], np.mean(legal_probabilities), places=6)
