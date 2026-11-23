@@ -93,20 +93,42 @@ def san_to_uci(movetext: str, start_fen: str = chess.STARTING_FEN, chess960: boo
         board.push(move)
     return uci_moves
 
+
+def _encode_history(board: chess.Board, planes: torch.Tensor, *, include_current: bool) -> None:
+    """Walk the original stack and encode each position from the root player's perspective."""
+    position = board.copy()
+    root_turn = board.turn
+    for offset in range(0, planes.shape[1], 13):
+        if offset or not include_current:
+            if not position.move_stack:
+                break
+            position.pop()
+
+        if position.is_repetition(2):
+            planes[:, offset + 12] = 1.0
+
+        for square, piece in position.piece_map().items():
+            if root_turn == chess.BLACK:
+                square = chess.square_mirror(square)
+            color_offset = 0 if piece.color == root_turn else 6
+            planes[square, offset + color_offset + piece.piece_type - 1] = 1.0
+
+
 def encode_board(
         board: chess.Board,
-        encoding_type: Literal['simplified', 'lc0', 'legal'] = 'simplified'
+        encoding_type: Literal['simplified', 'lc0', 'legal', 'custom_history'] = 'simplified'
         ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Encodes a board state into tokens for the specified encoding type.
     Supports:
     - lc0 encoding: 112 planes, 8-plies move history with information on repetitions
     - simplified: 18 planes, only current position information
     - legal: 18+64 planes, same as simplified but also contains information over legal moves
+    - custom_history: simplified tokens with seven historical positions in extra['history']
     All encodings return a legal from-square/to-square matrix in extra['legal'].
     """
-    black_turn = False
-    if board.turn == chess.BLACK:
-        black_turn = True
+    original_board = board
+    black_turn = board.turn == chess.BLACK
+    if black_turn:
         board = board.mirror()
 
     legal = torch.zeros(64, 64, dtype=torch.float32)
@@ -115,26 +137,7 @@ def encode_board(
 
     if encoding_type == 'lc0':
         tokens = torch.zeros((64, 112), dtype=torch.float32)
-
-        b = board.copy()
-
-        for k in range(8):
-            offset = 13 * k
-
-            if b.is_repetition(2):
-                tokens[:, offset + 12] = 1.0
-
-            for square in chess.SQUARES:
-                piece = b.piece_at(square)
-                if piece is not None:
-                    piece_type = piece.piece_type - 1
-                    color_offset = 0 if piece.color == chess.WHITE else 6
-                    tokens[square, offset + piece_type + color_offset] = 1.0
-
-            if len(b.move_stack) > 0:
-                b.pop()
-            else:
-                break
+        _encode_history(original_board, tokens[:, :104], include_current=True)
 
         if board.has_queenside_castling_rights(chess.WHITE):
             tokens[:, 104] = 1.0
@@ -221,25 +224,8 @@ def encode_board(
         if board.ep_square is not None:
             tokens[board.ep_square, 17] = 1.0
 
-        history = torch.zeros((64, 13*7), dtype=torch.float32)
-        b = board.copy()
-        for k in range(7):
-            if len(b.move_stack) == 0:
-                break
-            b.pop()
-            offset = 13 * k
-
-            if b.is_repetition(2):
-                history[:, offset + 12] = 1.0
-
-            for square in chess.SQUARES:
-                piece = b.piece_at(square)
-                if piece is not None:
-                    piece_type = piece.piece_type - 1
-                    color_offset = 0 if piece.color == chess.WHITE else 6
-                    history[square, offset + piece_type + color_offset] = 1.0
-
-
+        history = torch.zeros((64, 13 * 7), dtype=torch.float32)
+        _encode_history(original_board, history, include_current=False)
         return tokens, {'legal': legal, 'history': history}
 
     raise ValueError(f"Unknown encoding type: {encoding_type}")
