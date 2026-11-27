@@ -11,6 +11,7 @@ class SSLConstants:
 def collate_supervision_targets(targets):
     """Collate the policy and value labels together with their source-row indices.
 
+    The legal move masks are aligned with the selected policy rows.
     value and qvalue share a single validity mask so that both targets stay
     row-aligned with the value head inputs (valid_value_indices).
     """
@@ -22,11 +23,11 @@ def collate_supervision_targets(targets):
         for target in targets
     ]
 
-    for name, valid in (('policy', policy_valid), ('value', value_valid), ('qvalue', value_valid)):
-        indices = torch.tensor(
-            [i for i, is_valid in enumerate(valid) if is_valid],
-            dtype=torch.long,
-        )
+    target_validity = {'policy': policy_valid, 'value': value_valid, 'qvalue': value_valid}
+    if 'legal_move_mask' in targets[0]:
+        target_validity['legal_move_mask'] = policy_valid
+
+    for name, valid in target_validity.items():
         selected_targets = [
             target[name] for target, is_valid in zip(targets, valid) if is_valid
         ]
@@ -36,8 +37,11 @@ def collate_supervision_targets(targets):
             output[name] = targets[0][name].new_empty(
                 (0, *targets[0][name].shape)
             )
-        if name != 'qvalue':
-            output[f'valid_{name}_indices'] = indices
+        if name in ('policy', 'value'):
+            output[f'valid_{name}_indices'] = torch.tensor(
+                [i for i, is_valid in enumerate(valid) if is_valid],
+                dtype=torch.long,
+            )
 
     return output
 
@@ -79,6 +83,10 @@ class SSLCollator:
             tokens_ = torch.stack([tokens_[i] for i in selected_ssl_indices])
         else:
             tokens_ = tokens_[0].new_empty((0, *tokens_[0].shape))
+        if 'future_legal_move_mask' in target_samples[0]:
+            targets['future_legal_move_mask'] = torch.stack([
+                target['future_legal_move_mask'] for target in target_samples
+            ]).index_select(0, valid_ssl_indices)
         moves_list = [moves_list[i] for i in selected_ssl_indices]
         lengths = torch.tensor(
             [lengths[i] for i in selected_ssl_indices],
@@ -243,6 +251,7 @@ def encode_both_boards(
     )
 
     targets['ssl_mask'] = torch.tensor(ssl_valid, dtype=torch.bool)
+    targets['future_legal_move_mask'] = targets_['legal_move_mask']
     targets['policy_'] = targets_['policy']
     targets['value_'] = targets_['value']
     targets['qvalue_'] = targets_['qvalue']

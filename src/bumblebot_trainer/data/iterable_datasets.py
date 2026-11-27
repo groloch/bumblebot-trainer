@@ -97,18 +97,13 @@ class LichessStandardIterableDataset(IterablePositionDataset):
                 continue
 
             board = chess.Board()
+            for move in moves[:self.min_moves]:
+                board.push_uci(move)
 
-            for move_idx in range(game_length):
-                for k in range(self.min_moves+move_idx):
-                    board.push(chess.Move.from_uci(moves[k]))
-
-                uci_move = moves[self.min_moves+move_idx] if self.min_moves+move_idx < len(moves) else None
-                cp = None
-                mate = None
-
-                node = VariationNode(uci_move, cp=cp, mate=mate)
-
+            for move in moves[self.min_moves:]:
+                node = VariationNode(move, probability=1.0)
                 yield process_item(board, [node], self.encoding, self.temperature)
+                board.push_uci(move)
 
 
 class T91GamesIterableDataset(IterablePositionDataset, WdlDataset):

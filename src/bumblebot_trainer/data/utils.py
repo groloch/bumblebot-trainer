@@ -111,7 +111,9 @@ def _encode_history(board: chess.Board, planes: torch.Tensor, *, include_current
 
 def encode_board(
         board: chess.Board,
-        encoding_type: Literal['simplified', 'lc0', 'legal', 'custom_history'] = 'simplified'
+        encoding_type: Literal['simplified', 'lc0', 'legal', 'custom_history'] = 'simplified',
+        *,
+        include_legal_move_mask: bool = False,
         ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Encodes a board state into tokens for the specified encoding type.
     Supports:
@@ -120,6 +122,7 @@ def encode_board(
     - legal: 18+64 planes, same as simplified but also contains information over legal moves
     - custom_history: simplified tokens with seven historical positions in extra['history']
     All encodings return a legal from-square/to-square matrix in extra['legal'].
+    The optional policy mask distinguishes all promotion types.
     """
     original_board = board
     black_turn = board.turn == chess.BLACK
@@ -127,8 +130,17 @@ def encode_board(
         board = board.mirror()
 
     legal = torch.zeros(64, 64, dtype=torch.float32)
+    legal_move_ids = []
     for move in board.legal_moves:
         legal[move.from_square, move.to_square] = 1.0
+        if include_legal_move_mask:
+            legal_move_ids.append(get_move_id(move, board.turn))
+
+    extra = {'legal': legal}
+    if include_legal_move_mask:
+        legal_move_mask = torch.zeros(ChessConstants.NUM_POLICY_CLASSES, dtype=torch.bool)
+        legal_move_mask[legal_move_ids] = True
+        extra['legal_move_mask'] = legal_move_mask
 
     if encoding_type == 'lc0':
         tokens = torch.zeros((64, 112), dtype=torch.float32)
@@ -152,7 +164,7 @@ def encode_board(
 
         # plane 111 is unused
 
-        return tokens, {'legal': legal}
+        return tokens, extra
 
     if encoding_type == 'simplified':
         tokens = torch.zeros((64, 18), dtype=torch.float32)
@@ -174,7 +186,7 @@ def encode_board(
         if board.ep_square is not None:
             tokens[board.ep_square, 17] = 1.0
 
-        return tokens, {'legal': legal}
+        return tokens, extra
 
     if encoding_type == 'legal':
         tokens = torch.zeros((64, 18+64), dtype=torch.float32)
@@ -197,7 +209,7 @@ def encode_board(
             tokens[board.ep_square, 17] = 1.0
 
         tokens[:, 18:] = legal
-        return tokens, {'legal': legal}
+        return tokens, extra
 
     if encoding_type == 'custom_history':
         tokens = torch.zeros((64, 18), dtype=torch.float32)
@@ -221,7 +233,8 @@ def encode_board(
 
         history = torch.zeros((64, 13 * 7), dtype=torch.float32)
         _encode_history(original_board, history, include_current=False)
-        return tokens, {'legal': legal, 'history': history}
+        extra['history'] = history
+        return tokens, extra
 
     raise ValueError(f"Unknown encoding type: {encoding_type}")
     return None
@@ -240,7 +253,7 @@ def process_item(
     """Utility function for datasets that converts chess position
     into batchable model inputs.
     """
-    tokens, extra = encode_board(board, encoding)
+    tokens, extra = encode_board(board, encoding, include_legal_move_mask=True)
 
     indices = torch.zeros((len(nodes),), dtype=torch.long)
     evals = torch.zeros((len(nodes),), dtype=torch.float)
@@ -258,7 +271,11 @@ def process_item(
                 winpercent = 100.0 - winpercent
             expected_result = winpercent / 100.0
 
-        indices[i] = get_move_id(chess.Move.from_uci(node.move), board.turn)
+        move = chess.Move.from_uci(node.move)
+        if board.is_castling(move):
+            # Annotations may use either UCI castling notation.
+            move = chess.Move.from_uci(board.uci(move))
+        indices[i] = get_move_id(move, board.turn)
         evals[i] = expected_result
 
     policy_target = torch.full((ChessConstants.NUM_POLICY_CLASSES,), float('-inf'), dtype=torch.float)
@@ -297,6 +314,7 @@ def process_item(
 
     target_dict = {
         'policy': policy_target,
+        'legal_move_mask': extra.pop('legal_move_mask'),
         'value': value_target,
         'qvalue': qvalue_target,
         'policy_mask': torch.tensor(policy_valid, dtype=torch.bool),

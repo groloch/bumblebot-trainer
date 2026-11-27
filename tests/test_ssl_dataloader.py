@@ -18,7 +18,8 @@ from bumblebot_trainer.data.ssl.datasets import T91GamesIterableSSLDataset
 from bumblebot_trainer.data.iterable_datasets import (
     T91GamesIterableDataset, LichessStandardIterableDataset,
 )
-from bumblebot_trainer.data.utils import get_lichess_files_for_year
+from bumblebot_trainer.data.utils import VariationNode, get_lichess_files_for_year, san_to_uci
+from bumblebot_trainer.utils import get_move_id
 
 
 class SSLDataLoaderTests(unittest.TestCase):
@@ -48,11 +49,48 @@ class SSLDataLoaderTests(unittest.TestCase):
         for value in batch[-1].values():
             self.assertEqual(value.shape[0], 0)
 
+    def test_policy_masks_follow_current_and_future_rows(self):
+        board = chess.Board('7K/8/8/8/8/8/p7/7k b - - 0 1')
+        moves = ['a2a1n', 'h8g8']
+        sample = encode_both_boards(
+            board=board, nodes=[VariationNode(moves[0], probability=1.0)], nodes_=[],
+            encoding='lc0', min_moves=0, move_idx=0, target_idx=2, movelist=moves,
+        )
+        _, _, targets, *_ = SSLCollator(10)([self.sample(False), sample])
+        for key in ('valid_policy_indices', 'valid_ssl_indices'):
+            self.assertEqual(targets[key].tolist(), [1])
+
+        future_board = board.copy()
+        for move in moves:
+            future_board.push_uci(move)
+        for key, position in (('legal_move_mask', board), ('future_legal_move_mask', future_board)):
+            move_ids = {get_move_id(move, position.turn) for move in position.legal_moves}
+            self.assertEqual(set(targets[key][0].nonzero().flatten().tolist()), move_ids)
+
     def test_empty_stream_terminates(self):
         for cls in (T91GamesIterableDataset, T91GamesIterableSSLDataset):
             dataset = object.__new__(cls)
             dataset.dataset = []
             self.assertEqual(list(dataset), [])
+
+    def test_streamed_lichess_policy_targets_stay_legal_through_castling(self):
+        movetext = '1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. O-O'
+        dataset = object.__new__(LichessStandardIterableDataset)
+        dataset.dataset = [dict(movetext=movetext, WhiteElo=1700, BlackElo=1800)]
+        dataset.min_moves = 2
+        dataset.min_elo = 1600
+        dataset.encoding = 'simplified'
+        dataset.temperature = 0.1
+
+        board = chess.Board()
+        moves = san_to_uci(movetext, chess960=False)
+        for move in moves[:dataset.min_moves]:
+            board.push_uci(move)
+        for move, (_, targets, _) in zip(moves[dataset.min_moves:], dataset, strict=True):
+            move_id = get_move_id(chess.Move.from_uci(move), board.turn)
+            self.assertEqual(targets['policy'][move_id].item(), 1.0)
+            self.assertTrue(targets['legal_move_mask'][move_id])
+            board.push_uci(move)
 
     def test_t91_streams_generate_real_targets(self):
         moves = ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5', 'a7a6']
