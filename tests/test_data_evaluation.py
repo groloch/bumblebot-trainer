@@ -16,8 +16,9 @@ from bumblebot_trainer.data.game_datasets import (
     LichessPuzzlesDataset, T91GamesDataset, T91GamesEvalDataset,
 )
 from bumblebot_trainer.data.iterable_datasets import T91GamesIterableDataset
-from bumblebot_trainer.data.utils import encode_board
-from bumblebot_trainer.eval.evaluation import PuzzleEvaluator
+from bumblebot_trainer.data.utils import VariationNode, encode_board, process_item
+from bumblebot_trainer.eval.evaluation import PuzzleEvaluator, T91Evaluator
+from bumblebot_trainer.modeling.utils import HeadOutput
 from bumblebot_trainer.utils import ChessConstants, get_move_id
 
 
@@ -118,3 +119,61 @@ class DataEvaluationTests(unittest.TestCase):
         self.assertEqual(metrics['puzzle/move_accuracy'], 1.0)
         self.assertEqual(metrics['puzzle/solved_rate'], 1.0)
         self.assertAlmostEqual(metrics['puzzle/confidence'], np.mean(legal_probabilities), places=6)
+
+    def test_t91_policy_metrics_use_only_legal_moves_overall_and_by_phase(self):
+        boards = [
+            chess.Board(),
+            chess.Board('7K/8/8/8/8/8/p7/7k b - - 0 1'),
+            chess.Board('rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3'),
+        ]
+        nodes = [
+            [VariationNode('e2e4', probability=0.75), VariationNode('d2d4', probability=0.25)],
+            [VariationNode('a2a1n', probability=1.0)],
+            [],
+        ]
+        logits = torch.zeros(3, ChessConstants.NUM_POLICY_CLASSES)
+        logits[:, :3] = 100  # Illegal moves with higher logits than any legal move.
+        logits[0, get_move_id(chess.Move.from_uci('e2e4'), chess.WHITE)] = 2
+        logits[1, get_move_id(chess.Move.from_uci('a2a1q'), chess.BLACK)] = 2
+        logits[1, get_move_id(chess.Move.from_uci('a2a1n'), chess.BLACK)] = 1
+        dataset = []
+        expected_kl = []
+        for row, (board, labels, phase) in enumerate(zip(boards, nodes, (0, 2, 2), strict=True)):
+            sample = process_item(
+                board, labels, 'simplified', value=torch.tensor([1., 0., 0.]),
+                qvalue=1.0, policy_valid=True,
+            )
+            targets = sample[1]
+            targets['game_phase'] = torch.tensor(phase)
+            legal_ids = [get_move_id(move, board.turn) for move in board.legal_moves]
+            targets['policy'][0] = 4.0  # Exercise masking on the target distribution too.
+            if legal_ids:
+                expected_kl.append(torch.nn.functional.kl_div(
+                    logits[row, legal_ids].log_softmax(-1), targets['policy'][legal_ids], reduction='sum',
+                ).item())
+            dataset.append(sample)
+        self.assertTrue(boards[-1].is_checkmate())
+
+        model = torch.nn.Module()
+        model.embed = lambda tokens, **_extra: (tokens, None)
+        model.policy_head = lambda *_args: HeadOutput(logits, None)
+        model.value_head = lambda *_args: HeadOutput(torch.zeros(3, 3), None)
+        with patch('bumblebot_trainer.eval.evaluation.T91GamesEvalDataset', return_value=dataset):
+            evaluator = T91Evaluator(
+                model, EvaluationConfig(
+                    every=1, batch_size=3, num_workers=0, prior_elo_mean=1500,
+                    prior_elo_std=1000, elo_min=200, elo_max=3800, elo_step=2,
+                ),
+                'simplified', torch.device('cpu'), use_mlflow=False,
+            )
+        metrics = evaluator.run(step=0)
+
+        self.assertEqual(metrics['t91/policy/accuracy'], 0.5)
+        self.assertEqual(metrics['t91/policy/top3_accuracy'], 1.0)
+        self.assertAlmostEqual(metrics['t91/policy/kl_divergence'], np.mean(expected_kl), places=6)
+        for phase, top1, kl in zip(('opening', 'endgame'), (1.0, 0.0), expected_kl, strict=True):
+            prefix = f't91/policy/phase/{phase}'
+            self.assertEqual(metrics[f'{prefix}/accuracy'], top1)
+            self.assertEqual(metrics[f'{prefix}/top3_accuracy'], 1.0)
+            self.assertAlmostEqual(metrics[f'{prefix}/kl_divergence'], kl, places=6)
+        self.assertAlmostEqual(metrics['t91/value/wdl_loss'], np.log(3), places=6)

@@ -12,6 +12,8 @@ from tqdm import tqdm
 from ..config import EvaluationConfig
 from ..data.game_datasets import LichessPuzzlesDataset, T91GamesEvalDataset
 from ..data.position_datasets import LichessEvalDataset
+from ..modeling.loss import mask_policy_logits
+from ..tracking.metrics import policy_accuracy_rows
 from ..utils import expected_result_to_cp, wdl_to_expected_result
 from .bayes_elo import bayes_elo
 from .utils import (
@@ -371,7 +373,7 @@ class T91Evaluator:
     T91 train split, every position served).
 
     Measures, overall and per game phase:
-    - policy top-1/top-3 accuracy and KL divergence against the dense lc0 policy
+    - policy top-1/top-3 accuracy and KL divergence over legal moves
     - value WDL cross-entropy loss
     - q-value (predicted w-l probability) MAE and RMSE against the lc0 q target,
       plus a centipawn loss through the expected-win% -> cp curve applied to
@@ -428,20 +430,23 @@ class T91Evaluator:
                 policy_logits = self.model.policy_head(squares, None).logits
                 value_logits = self.model.value_head(squares, None).logits
 
-            policy_mask = targets['policy_mask'].bool().reshape(-1)
-            policy_targets = targets['policy']
-            target_moves = policy_targets.argmax(dim=-1)
-            predictions = policy_logits.argmax(dim=-1)
-            correct = (predictions == target_moves) & policy_mask
-            k = min(self.TOP_K, policy_logits.shape[-1])
-            topk_correct = (
-                (policy_logits.topk(k, dim=-1).indices == target_moves[:, None])
-                .any(dim=-1)
-                & policy_mask
+            legal_move_mask = targets['legal_move_mask']
+            policy_targets = targets['policy'].float().masked_fill(~legal_move_mask, 0.0)
+            target_mass = policy_targets.sum(dim=-1, keepdim=True)
+            correct, topk_correct, has_legal_move = policy_accuracy_rows(
+                policy_logits, policy_targets.argmax(dim=-1), legal_move_mask, k=self.TOP_K,
             )
+            policy_mask = (
+                targets['policy_mask'].bool().reshape(-1)
+                & has_legal_move
+                & (target_mass.squeeze(-1) > 0)
+            )
+            policy_targets = policy_targets / target_mass.clamp_min(torch.finfo(torch.float32).tiny)
+            policy_log_probs = F.log_softmax(mask_policy_logits(policy_logits, legal_move_mask), dim=-1)
+            policy_log_probs.masked_fill_(~legal_move_mask, 0.0)
             kl = F.kl_div(
-                F.log_softmax(policy_logits.float(), dim=-1),
-                policy_targets.float(),
+                policy_log_probs,
+                policy_targets,
                 reduction='none',
             ).sum(dim=-1)
 
@@ -495,7 +500,7 @@ class T91Evaluator:
                     group['cp_sum'] += float(qvalue_cp[qmask].sum().item())
 
             n_positions += int(policy_mask.sum().item())
-            n_correct += int(correct.sum().item())
+            n_correct += int((correct & policy_mask).sum().item())
             pbar.set_postfix(accuracy=f'{n_correct / max(n_positions, 1):.3f}')
 
         metrics: dict[str, float] = {}
