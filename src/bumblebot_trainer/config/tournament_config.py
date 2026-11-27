@@ -18,6 +18,9 @@ class TournamentConfig:
     elo_min: float
     elo_max: float
     models: list[dict | str] | None = None
+    # Inference loop count for looped-model participants (runs with type: looped).
+    # Overrides the run's training.loops; a per-model `loops:` entry takes precedence.
+    loops: int | None = None
     pin_player: dict | None = None
     consortium: dict | None = None
     consortiums: list[dict] | None = None

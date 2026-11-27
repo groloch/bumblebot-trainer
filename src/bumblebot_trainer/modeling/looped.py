@@ -44,13 +44,27 @@ class LoopedChessModel(nn.Module):
         self.value_head = ValueHead(hidden_size=config.hidden_size, loss_fn=ValueLoss())
         init_weights(self, n_layers=config.encoder_config.num_layers)
 
-    def _encode(self, x: torch.Tensor, loops_losses: int, **kwargs) -> list[torch.Tensor]:
+    def _encode(
+            self,
+            x: torch.Tensor,
+            loops_losses: int,
+            *,
+            loops: int | None = None,
+            **kwargs) -> list[torch.Tensor]:
+        if loops is None:
+            loops = self.loops
+        elif type(loops) is not int or loops < 1:
+            raise ValueError(f'Expected a positive integer loop count, got {loops!r}')
         x = self.embedding(x, legal=kwargs.get('legal'))
-        return self.encoder(x, loops=self.loops, loops_losses=loops_losses, **kwargs)
+        return self.encoder(x, loops=loops, loops_losses=loops_losses, **kwargs)
 
-    def embed(self, x: torch.Tensor, **kwargs) -> EncoderOutput:
-        """Return the final pass for the PV evaluators."""
-        squares = self._encode(x, loops_losses=1, **kwargs)[-1]
+    def embed(self, x: torch.Tensor, *, loops: int | None = None, **kwargs) -> EncoderOutput:
+        """Return the final pass for the PV evaluators.
+
+        ``loops`` optionally overrides the configured loop count at inference
+        (test-time compute); only the final pass is returned.
+        """
+        squares = self._encode(x, loops_losses=1, loops=loops, **kwargs)[-1]
         return EncoderOutput(squares_embeddings=squares, cls_embedding=squares.mean(dim=1))
 
     def forward(

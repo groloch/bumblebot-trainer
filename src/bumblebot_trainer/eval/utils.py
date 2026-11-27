@@ -148,9 +148,17 @@ def stack_positions(positions, device):
     return tokens, extra
 
 
-def get_model_embeddings(model, tokens, extra):
-    """Return square and value/CLS embeddings across supported model outputs."""
-    embedded = model.embed(tokens, **extra)
+def get_model_embeddings(model, tokens, extra, *, loops: int | None = None):
+    """Return square and value/CLS embeddings across supported model outputs.
+
+    ``loops`` is forwarded to models whose ``embed`` supports it (looped models),
+    letting callers set the inference loop count; it defaults to the model's own
+    configured loop count.
+    """
+    embed_kwargs = dict(extra)
+    if loops is not None:
+        embed_kwargs['loops'] = loops
+    embedded = model.embed(tokens, **embed_kwargs)
     if hasattr(embedded, 'squares_embeddings'):
         return embedded.squares_embeddings, embedded.cls_embedding
     if isinstance(embedded, tuple):

@@ -11,7 +11,7 @@ from tqdm import tqdm
 import torch
 
 from ..config import StockfishEvaluationConfig, SSLModelConfig
-from ..modeling import ChessModel, SSLChessModel, PositionClassificationHeads
+from ..modeling import ChessModel, LoopedChessModel, SSLChessModel, PositionClassificationHeads
 from ..modeling.utils import load_teacher, load_model_state_dict
 from .onnx_policy import OnnxPolicyModel
 from .stockfish_game_worker import play_game_pair
@@ -30,9 +30,20 @@ from .utils import (
 )
 
 
+def _validate_loops_override(loops: int | None, context: str) -> int | None:
+    """Validate an inference loop-count override for looped runs."""
+    if loops is None:
+        return None
+    if isinstance(loops, bool) or not isinstance(loops, int) or loops < 1:
+        raise ValueError(f'loops must be a positive integer for {context}; got {loops!r}')
+    return loops
+
+
 def _load_model_from_logdir(
     logdir: Path,
     checkpoint_path: str | None,
+    *,
+    loops: int | None = None,
 ):
     config = load_run_config(logdir)
     training_name = config.get('training', {}).get('name')
@@ -47,12 +58,31 @@ def _load_model_from_logdir(
     model_config = build_model_config(config['model'])
     run_type = config.get('type')
     if run_type == 'ssl':
+        if loops is not None:
+            raise ValueError(f'loops only applies to looped runs; {logdir} has type {run_type!r}')
         ssl_config = SSLModelConfig(**vars(model_config))
         model = SSLChessModel(ssl_config)
     elif run_type in ('pv', 'pv_finetune', 'pvtuner'):
+        if loops is not None:
+            raise ValueError(f'loops only applies to looped runs; {logdir} has type {run_type!r}')
         model = ChessModel(model_config)
+    elif run_type == 'looped':
+        run_loops = _validate_loops_override(loops, f'the looped run under {logdir}') \
+            if loops is not None else None
+        if run_loops is None:
+            training_config = config.get('training', {})
+            run_loops = training_config.get('loops')
+            if run_loops is None:
+                raise ValueError(f'Missing training.loops in the looped run config under {logdir}')
+            run_loops = _validate_loops_override(run_loops, f'the looped run under {logdir}')
+        # Inference only computes the final pass, so a single retained pass is kept:
+        # loops_losses is overwritten to 1 regardless of the training value.
+        model = LoopedChessModel(model_config, loops=run_loops, loops_losses=1)
     else:
-        raise ValueError(f'Unsupported model type for Stockfish evaluation: {run_type!r}')
+        raise ValueError(
+            f'Unsupported model type for evaluation: {run_type!r} '
+            "(expected 'ssl', 'pv', 'pv_finetune', 'pvtuner' or 'looped')"
+        )
 
     state_dict = torch.load(checkpoint, map_location='cpu', weights_only=True)
     load_teacher(model, state_dict)

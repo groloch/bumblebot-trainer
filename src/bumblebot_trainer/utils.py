@@ -159,8 +159,8 @@ def load_config_file(config_path: str, *, archived_run: bool = False) -> dict:
         config = yaml.safe_load(f)
 
     model = config.get('model', {})
-    if archived_run and model.get('encoder_name') == 'cfc':
-        # Older run configs are loaded for inference, where dropout is inactive.
+    if archived_run and model.get('encoder_name') in ('cfc', 'looped'):
+        # Archived run configs are loaded for inference, where dropout is inactive.
         model['encoder'].setdefault('layer_dropout_max', 0.0)
 
     return normalize_config(config)

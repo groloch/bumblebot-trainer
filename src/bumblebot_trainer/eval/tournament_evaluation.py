@@ -19,7 +19,7 @@ from ..config import TournamentConfig, SSLModelConfig
 from ..utils import build_model_config, load_config_file
 from .bayes_elo import bayes_elo_ratings
 from .onnx_policy import Lc0OnnxPolicyModel
-from .stockfish_evaluation import _load_model_from_logdir
+from .stockfish_evaluation import _load_model_from_logdir, _validate_loops_override
 from .tournament_game_worker import tournament_worker_loop
 from .utils import (
     autocast,
@@ -43,11 +43,13 @@ CONSORTIUM_GROUPS = {
 }
 
 
-def _prepare_models(configured_models, cli_logdirs, root_dir: Path):
+def _prepare_models(configured_models, cli_logdirs, root_dir: Path, default_loops: int | None = None):
     specs = list(configured_models or [])
     specs.extend({'logdir': path} for path in cli_logdirs)
     if len(specs) < 2:
         raise ValueError('An all-against-all tournament needs at least two models')
+    if default_loops is not None:
+        default_loops = _validate_loops_override(default_loops, 'the tournament config')
 
     models = {}
     metadata = {}
@@ -57,6 +59,8 @@ def _prepare_models(configured_models, cli_logdirs, root_dir: Path):
         if isinstance(spec, str):
             spec = {'logdir': spec}
         if isinstance(spec, dict) and 'onnx' in spec:
+            if 'loops' in spec:
+                raise ValueError('loops is only supported for looped runs; ONNX participants have no loop count')
             checkpoint = resolve_path(spec['onnx'], root_dir)
             name = str(spec.get('name') or checkpoint.stem)
             if name in models:
@@ -98,9 +102,26 @@ def _prepare_models(configured_models, cli_logdirs, root_dir: Path):
         if explicit_checkpoint is not None:
             checkpoint_path = resolve_path(explicit_checkpoint, root_dir)
             checkpoint = resolve_checkpoint(logdir, '', str(checkpoint_path))
+
+        # Resolve the inference loop count: per-model `loops` beats the top-level
+        # `loops` default. The loop count only applies to looped runs; an explicit
+        # per-model entry on a non-looped run is a config mistake.
+        spec_loops = spec.get('loops', default_loops)
+        if spec_loops is not None:
+            spec_loops = _validate_loops_override(spec_loops, f'tournament participant {name!r}')
+        run_type = load_run_config(logdir).get('type')
+        if run_type != 'looped':
+            if 'loops' in spec:
+                raise ValueError(
+                    f'loops is only supported for looped runs; participant {name!r} '
+                    f'({logdir}) has type {run_type!r}'
+                )
+            spec_loops = None
+
         model, encoding, run_config, checkpoint, model_device = _load_model_from_logdir(
             logdir,
             str(checkpoint) if checkpoint is not None else None,
+            loops=spec_loops,
         )
         if device is None:
             device = model_device
@@ -118,8 +139,10 @@ def _prepare_models(configured_models, cli_logdirs, root_dir: Path):
             'encoding': encoding,
             'training_name': run_config.get('training', {}).get('name'),
             'type': run_config.get('type'),
+            'loops': getattr(model, 'loops', None),
         }
-        print(f'Loaded {index}/{len(specs)}: {name} ({checkpoint})')
+        loop_note = f', loops={model.loops}' if getattr(model, 'loops', None) is not None else ''
+        print(f'Loaded {index}/{len(specs)}: {name} ({checkpoint}{loop_note})')
 
     return models, encodings, metadata, device or torch.device('cpu')
 
@@ -378,6 +401,12 @@ def _validate_config(config: TournamentConfig):
         raise ValueError('batch_timeout_ms cannot be negative')
     if config.max_game_plies <= 0:
         raise ValueError('max_game_plies must be positive')
+    if config.loops is not None and (
+        isinstance(config.loops, bool)
+        or not isinstance(config.loops, int)
+        or config.loops < 1
+    ):
+        raise ValueError('loops must be a positive integer or null')
     if config.prior_elo_std <= 0 or config.elo_min >= config.elo_max:
         raise ValueError('Invalid Bayesian Elo prior or rating bounds')
     if config.pin_player is not None:
@@ -436,8 +465,10 @@ def _model_outputs(model, positions, device, *, policy: bool = False, value: boo
             raise ValueError('LC0 ONNX tournament participants require policy or sampled play')
         return torch.from_numpy(model.predict_positions(positions)).to(device), None
     tokens, extra = stack_positions(positions, device)
+    # Looped models run their configured number of recurrent passes at inference.
+    loops = getattr(model, 'loops', None)
     with torch.inference_mode(), autocast(device):
-        squares, _ = get_model_embeddings(model, tokens, extra)
+        squares, _ = get_model_embeddings(model, tokens, extra, loops=loops)
         policy_logits = model.policy_head(squares, None).logits if policy else None
         values = None
         if value:
@@ -1054,7 +1085,7 @@ def run_tournament(
     root_dir = Path.cwd()
     cli_logdirs = [str(resolve_path(path, root_dir)) for path in (logdirs or [])]
     models, encodings, participants, device = _prepare_models(
-        config.models, cli_logdirs, root_dir
+        config.models, cli_logdirs, root_dir, default_loops=config.loops
     )
 
     if config.consortium is not None:
@@ -1293,6 +1324,7 @@ def run_tournament(
             'seed': config.seed,
             'book': str(resolved_book),
             'device': str(device),
+            'loops': config.loops,
         },
         'participants': participants,
         'rankings': rankings,
