@@ -95,6 +95,7 @@ class LoopedEncoder(Encoder):
         alpha = nn.functional.sigmoid(self.alpha)
 
         for loop in range(loops):
+
             for l, layer in enumerate(self.core):
                 x = layer(
                     x,
@@ -104,7 +105,8 @@ class LoopedEncoder(Encoder):
                     progress=progress,
                     **kwargs
                 )
-            x = e * alpha + x * (1 - alpha)
+            x = alpha * e + (1-alpha) * x
+            e = x
 
             if loops - loop <= loops_losses:
                 finals.append(x)

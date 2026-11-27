@@ -18,6 +18,7 @@ class LoopedTrainingTests(unittest.TestCase):
             'encoder_name': 'looped',
             'encoder': {
                 'num_layers': 5,
+                'num_looped_layers': 3,
                 'intermediate_size': 32,
                 'num_heads': 2,
                 'compressed_dim': 4,
@@ -43,10 +44,10 @@ class LoopedTrainingTests(unittest.TestCase):
         ):
             outputs = model(tokens, target=targets, **extra)
 
-        self.assertEqual(len(passes), 5)
+        self.assertEqual(len(passes), 3)
         self.assertEqual(len(outputs), 3)
-        layer_weight = model.encoder.layers[0].ffn.gate.weight
-        for latent, (logits, losses) in zip(passes[-3:], outputs, strict=True):
+        layer_weight = model.encoder.core[0].ffn.gate.weight
+        for latent, (logits, losses) in zip(passes, outputs, strict=True):
             expected = model.policy_head(latent[:1]).logits
             torch.testing.assert_close(logits['policy'], expected)
             self.assertEqual(tuple(logits['value'].shape), (1, 3))
