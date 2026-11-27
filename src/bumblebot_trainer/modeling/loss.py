@@ -3,6 +3,48 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+def mask_policy_logits(logits: torch.Tensor, legal_move_mask: torch.Tensor) -> torch.Tensor:
+    """Exclude illegal moves from softmax, keeping terminal rows finite."""
+    if logits.dtype in (torch.float16, torch.bfloat16):
+        logits = logits.float()
+    masked_logits = logits.masked_fill(~legal_move_mask, float('-inf'))
+    return masked_logits.masked_fill_(~legal_move_mask.any(dim=-1, keepdim=True), 0.0)
+
+
+class PolicyLoss(nn.Module):
+    """Cross-entropy with label smoothing over the legal moves in each row."""
+    def __init__(self, label_smoothing: float = 0.0):
+        super().__init__()
+        self.ce = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
+
+    def forward(
+            self,
+            logits: torch.Tensor,
+            target: torch.Tensor,
+            legal_move_mask: torch.Tensor | None = None,
+            ) -> torch.Tensor:
+        if legal_move_mask is None:
+            return self.ce(logits, target)
+
+        legal_counts = legal_move_mask.sum(dim=-1)
+        log_probs = F.log_softmax(mask_policy_logits(logits, legal_move_mask), dim=-1)
+        log_probs = log_probs.masked_fill(~legal_move_mask, 0.0)
+        if target.ndim == logits.ndim:
+            legal_target = target.masked_fill(~legal_move_mask, 0.0)
+            loss = -(legal_target * log_probs).sum(dim=-1)
+            valid = legal_counts > 0
+        else:
+            ignored = target == self.ce.ignore_index
+            target_indices = target.masked_fill(ignored, 0).unsqueeze(-1)
+            loss = -log_probs.gather(-1, target_indices).squeeze(-1)
+            valid = legal_move_mask.gather(-1, target_indices).squeeze(-1) & ~ignored
+
+        if self.ce.label_smoothing:
+            uniform_loss = -log_probs.sum(dim=-1) / legal_counts.clamp_min(1)
+            loss = loss.lerp(uniform_loss.to(loss.dtype), self.ce.label_smoothing)
+        return loss.masked_fill(~valid, 0.0).sum() / valid.sum().clamp_min(1)
+
+
 class ValueLoss(nn.Module):
     """Combined value loss over a single shared softmax.
 

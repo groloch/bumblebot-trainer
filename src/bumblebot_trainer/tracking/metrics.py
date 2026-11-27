@@ -100,6 +100,49 @@ def topk_accuracy_stats(
     total = torch.tensor(targets.numel(), device=logits.device, dtype=torch.long)
     return torch.stack([correct, total])
 
+
+@torch.no_grad()
+def policy_accuracy_rows(
+        logits: torch.Tensor,
+        targets: torch.Tensor,
+        legal_move_mask: torch.Tensor | None = None,
+        *,
+        k: int = 3) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return top-1 hits, top-k hits and eligibility for each position."""
+    if legal_move_mask is not None:
+        logits = logits.masked_fill(~legal_move_mask, float('-inf'))
+        if targets.shape == logits.shape:
+            if not targets.is_floating_point():
+                targets = targets.float()
+            targets = targets.masked_fill(~legal_move_mask, float('-inf'))
+
+    target_moves = _target_classes(logits, targets).unsqueeze(-1)
+    predictions = logits.argmax(dim=-1, keepdim=True)
+    topk_predictions = logits.topk(min(k, logits.shape[-1]), dim=-1).indices
+    correct = predictions == target_moves
+    topk_correct = topk_predictions == target_moves
+
+    if legal_move_mask is None:
+        valid = torch.ones_like(correct.squeeze(-1))
+    else:
+        valid = legal_move_mask.any(dim=-1)
+        correct &= legal_move_mask.gather(-1, predictions)
+        topk_correct &= legal_move_mask.gather(-1, topk_predictions)
+
+    return correct.squeeze(-1), topk_correct.any(dim=-1), valid
+
+
+@torch.no_grad()
+def policy_accuracy_stats(
+        logits: torch.Tensor,
+        targets: torch.Tensor,
+        legal_move_mask: torch.Tensor | None = None) -> torch.Tensor:
+    """Return [correct, total] counts for top-1 and top-3."""
+    correct, top3_correct, valid = policy_accuracy_rows(logits, targets, legal_move_mask)
+    total = valid.sum()
+    return torch.stack((correct.sum(), total, top3_correct.sum(), total)).view(2, 2)
+
+
 @torch.no_grad()
 def accuracy_from_stats(stats: torch.Tensor) -> torch.Tensor:
     correct, total = stats.unbind()

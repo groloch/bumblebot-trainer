@@ -9,7 +9,7 @@ from .embedding import Embedding
 from .encoders import build_encoder, EncoderOutput
 from .heads import PolicyHead, PolicyOutput, ValueHead, ValueOutput
 from .init import init_weights
-from .loss import ValueLoss
+from .loss import PolicyLoss, ValueLoss
 from ..config.modeling_configs import PredictorConfig, SSLModelConfig
 from ..utils import ChessConstants
 from ..data.ssl.utils import SSLConstants
@@ -38,7 +38,7 @@ class SSLChessModel(nn.Module):
         )
         self.policy_head = PolicyHead(
             hidden_size=config.hidden_size,
-            loss_fn=nn.CrossEntropyLoss(label_smoothing=label_smoothing),
+            loss_fn=PolicyLoss(label_smoothing=label_smoothing),
         )
         self.value_head = ValueHead(
             hidden_size=config.hidden_size,
@@ -95,7 +95,9 @@ class SSLChessModel(nn.Module):
         head_scope = contextlib.nullcontext() if compute_losses else torch.no_grad()
         with head_scope:
             if policy_targets.shape[0] > 0:
-                policy_out: PolicyOutput = self.policy_head(policy_embeddings, policy_targets)
+                policy_out: PolicyOutput = self.policy_head(
+                    policy_embeddings, policy_targets, target.get('legal_move_mask'),
+                )
                 policy_logits = policy_out.logits
                 policy_loss = policy_out.loss
             else:

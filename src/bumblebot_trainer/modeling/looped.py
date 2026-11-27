@@ -7,7 +7,7 @@ from .embedding import Embedding
 from .encoders import EncoderOutput, build_encoder
 from .heads import PolicyHead, ValueHead
 from .init import init_weights
-from .loss import ValueLoss
+from .loss import PolicyLoss, ValueLoss
 
 
 class LoopedChessModel(nn.Module):
@@ -17,7 +17,7 @@ class LoopedChessModel(nn.Module):
             config: ModelConfig,
             loops: int,
             loops_losses: int,
-            label_smoothing: float = 0.2):
+            label_smoothing: float = 0.05):
         super().__init__()
         if (
             type(loops) is not int
@@ -39,7 +39,7 @@ class LoopedChessModel(nn.Module):
         self.encoder = build_encoder(config.encoder_name, config=config.encoder_config)
         self.policy_head = PolicyHead(
             hidden_size=config.hidden_size,
-            loss_fn=nn.CrossEntropyLoss(label_smoothing=label_smoothing),
+            loss_fn=PolicyLoss(label_smoothing=label_smoothing),
         )
         self.value_head = ValueHead(hidden_size=config.hidden_size, loss_fn=ValueLoss())
         init_weights(self, n_layers=config.encoder_config.num_layers)
@@ -75,7 +75,9 @@ class LoopedChessModel(nn.Module):
 
         policy_targets = target['policy']
         if policy_targets.shape[0] > 0:
-            policy_out = self.policy_head(policy_embeddings, policy_targets)
+            policy_out = self.policy_head(
+                policy_embeddings, policy_targets, target.get('legal_move_mask'),
+            )
             policy_logits, policy_loss = policy_out.logits, policy_out.loss
         else:
             policy_logits = x.new_empty((0, ChessConstants.NUM_POLICY_CLASSES))

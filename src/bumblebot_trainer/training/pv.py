@@ -34,8 +34,7 @@ from ..modeling.utils import load_model_state_dict
 from ..tracking import AccumulationBuffer, MetricLogger
 from ..tracking.metrics import (
     accuracy_from_stats,
-    accuracy_stats,
-    topk_accuracy_stats,
+    policy_accuracy_stats,
 )
 from .utils import build_model_config, init_logdir, init_run, model_parameters, wsd_schedule, Trainer
 
@@ -355,8 +354,7 @@ class PVTrainer(Trainer):
         pbar = tqdm(total=max_steps, initial=self.start_step, desc='PV Training')
 
         acc_buffer = AccumulationBuffer(gradient_accumulation_steps, self.device)
-        policy_stats = torch.zeros(2, device=self.device)
-        policy_top3_stats = torch.zeros(2, device=self.device)
+        policy_stats = torch.zeros((2, 2), dtype=torch.long, device=self.device)
 
         step = self.start_step
         for partial_step, batch in enumerate(self.train_dataloader):
@@ -398,8 +396,9 @@ class PVTrainer(Trainer):
                 qvalue_loss.detach() * self.training_config['qvalue_loss_weight'],
                 partial_step,
             )
-            policy_stats += accuracy_stats(logits['policy'].detach(), targets['policy'])
-            policy_top3_stats += topk_accuracy_stats(logits['policy'].detach(), targets['policy'])
+            policy_stats += policy_accuracy_stats(
+                logits['policy'], targets['policy'], targets.get('legal_move_mask'),
+            )
 
             if (partial_step + 1) % gradient_accumulation_steps != 0:
                 continue
@@ -413,8 +412,9 @@ class PVTrainer(Trainer):
             self.logger.update('lr', self.adamw_scheduler.get_last_lr()[0])
             self.logger.update('policy_loss_unscaled', acc_buffer.get_mean('policy_loss_unscaled'))
             self.logger.update('policy_loss', acc_buffer.get_mean('policy_loss'))
-            self.logger.update('policy_accuracy', accuracy_from_stats(policy_stats).item())
-            self.logger.update('policy_top3_accuracy', accuracy_from_stats(policy_top3_stats).item())
+            top1, top3 = policy_stats.unbind()
+            self.logger.update('policy_accuracy', accuracy_from_stats(top1).item())
+            self.logger.update('policy_top3_accuracy', accuracy_from_stats(top3).item())
             self.logger.update('value_loss_unscaled', acc_buffer.get_mean('value_loss_unscaled'))
             self.logger.update('value_loss', acc_buffer.get_mean('value_loss'))
             self.logger.update('qvalue_loss_unscaled', acc_buffer.get_mean('qvalue_loss_unscaled'))
@@ -422,7 +422,6 @@ class PVTrainer(Trainer):
 
             acc_buffer.reset()
             policy_stats.zero_()
-            policy_top3_stats.zero_()
             self._optimizer_zero_grad(set_to_none=True)
             step += 1
             pbar.update(1)

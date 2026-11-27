@@ -56,6 +56,7 @@ class LoopedPVTrainer(PVTrainer):
                 total_loss.backward()
                 accumulate_loop_metrics(
                     acc_buffer, policy_stats, outputs, targets['policy'], loss_weights, partial_step,
+                    legal_move_mask=targets.get('legal_move_mask'),
                 )
 
                 if (partial_step + 1) % gradient_accumulation_steps != 0:

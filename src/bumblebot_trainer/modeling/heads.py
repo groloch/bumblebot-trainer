@@ -38,7 +38,8 @@ class PolicyHead(nn.Module):
     def forward(
             self,
             squares_embeddings: torch.Tensor,
-            target: torch.Tensor = None) -> PolicyOutput:
+            target: torch.Tensor = None,
+            legal_move_mask: torch.Tensor | None = None) -> PolicyOutput:
         B = squares_embeddings.shape[0]
 
         q: torch.Tensor
@@ -69,10 +70,12 @@ class PolicyHead(nn.Module):
         ], dim=-1)
         logits = logits / F.softplus(self.t_proj(squares_embeddings.mean(dim=1, keepdim=False)), beta=0.5)
 
-        if target is not None:
+        if target is None:
+            loss = None
+        elif legal_move_mask is None:
             loss = self.loss_fn(logits, target)
         else:
-            loss = None
+            loss = self.loss_fn(logits, target, legal_move_mask)
 
         return PolicyOutput(logits=logits, loss=loss)
 

@@ -22,6 +22,7 @@ from .utils import (
     Trainer
 )
 from ..modeling import SSLChessModel, Predictor
+from ..modeling.loss import mask_policy_logits
 from ..data import (
     LichessStandardIterableSSLDataset,
     LichessStandardGamesSSLDataset,
@@ -37,8 +38,7 @@ from ..eval import PuzzleEvaluator, T91Evaluator
 from ..tracking import AccumulationBuffer, MetricLogger
 from ..tracking.metrics import (
     accuracy_from_stats,
-    accuracy_stats,
-    topk_accuracy_stats,
+    policy_accuracy_stats,
     mae_from_stats,
     mae_stats,
 )
@@ -382,10 +382,8 @@ class SSLTrainer(Trainer):
         step = self.starting_step
 
         acc_buffer = AccumulationBuffer(gradient_accumulation_steps, self.device)
-        policy_stats = torch.zeros(2, device=self.device)
-        policy_top3_stats = torch.zeros(2, device=self.device)
-        perceptive_policy_stats = torch.zeros(2, device=self.device)
-        perceptive_policy_top3_stats = torch.zeros(2, device=self.device)
+        policy_stats = torch.zeros((2, 2), dtype=torch.long, device=self.device)
+        perceptive_policy_stats = torch.zeros_like(policy_stats)
 
         tokens: torch.Tensor
         tokens_: torch.Tensor
@@ -405,6 +403,7 @@ class SSLTrainer(Trainer):
             targets = {k: v.to(self.device, non_blocking=True) for k, v in targets.items()}
             target = targets
             valid_ssl_indices = targets['valid_ssl_indices']
+            future_legal_move_mask = targets.get('future_legal_move_mask')
 
             moves = moves.to(self.device, non_blocking=True)
             moves_attention_mask = moves_attention_mask.to(self.device, non_blocking=True)
@@ -432,18 +431,23 @@ class SSLTrainer(Trainer):
                         future_embed, target_embed = self.teacher.module.embed(tokens_, **extra_)
                         future_policy_logits = self.teacher.module.policy_head(future_embed).logits
                         future_value = self.teacher.module.value_head(future_embed).logits
+                        teacher_logits_for_loss = future_policy_logits.float()
+                        if future_legal_move_mask is not None:
+                            teacher_logits_for_loss = mask_policy_logits(
+                                teacher_logits_for_loss, future_legal_move_mask,
+                            )
+                        future_policy_probs = F.softmax(teacher_logits_for_loss, dim=-1)
+                        if future_legal_move_mask is not None:
+                            future_policy_probs.masked_fill_(~future_legal_move_mask, 0.0)
+                        perceptive_target = {
+                            'policy': future_policy_probs,
+                            'legal_move_mask': future_legal_move_mask,
+                            'value': future_value,
+                        }
                         if compute_perceptive_losses:
                             future_value_probs = F.softmax(future_value.float(), dim=-1)
-                            perceptive_target = {
-                                'policy': F.softmax(future_policy_logits.float(), dim=-1),
-                                'value': future_value_probs,
-                                'qvalue': future_value_probs[..., 0] - future_value_probs[..., -1],
-                            }
-                        else:
-                            perceptive_target = {
-                                'policy': future_policy_logits,
-                                'value': future_value,
-                            }
+                            perceptive_target['value'] = future_value_probs
+                            perceptive_target['qvalue'] = future_value_probs[..., 0] - future_value_probs[..., -1]
                 else:
                     target_embed = None
 
@@ -481,9 +485,7 @@ class SSLTrainer(Trainer):
                     perceptive_policy_logits = logits['policy'].new_empty(
                         (0, logits['policy'].shape[-1])
                     )
-                    perceptive_target = {
-                        'policy': perceptive_policy_logits.new_empty(perceptive_policy_logits.shape),
-                    }
+                    future_policy_logits = perceptive_policy_logits
 
                 policy_loss = losses['policy']
                 value_loss = losses['value']
@@ -525,8 +527,9 @@ class SSLTrainer(Trainer):
                 policy_loss.detach() * self.training_config.policy_loss_weight,
                 partial_step
             )
-            policy_stats += accuracy_stats(logits['policy'].detach(), target['policy'])
-            policy_top3_stats += topk_accuracy_stats(logits['policy'].detach(), target['policy'])
+            policy_stats += policy_accuracy_stats(
+                logits['policy'], target['policy'], target.get('legal_move_mask'),
+            )
 
             acc_buffer.update('value_loss_unscaled', value_loss.detach(), partial_step)
             acc_buffer.update(
@@ -550,13 +553,8 @@ class SSLTrainer(Trainer):
                     self.training_config.policy_loss_weight * self.training_config.perceptive_loss_weight,
                 partial_step
             )
-            perceptive_policy_stats += accuracy_stats(
-                perceptive_policy_logits.detach(),
-                perceptive_target['policy']
-            )
-            perceptive_policy_top3_stats += topk_accuracy_stats(
-                perceptive_policy_logits.detach(),
-                perceptive_target['policy']
+            perceptive_policy_stats += policy_accuracy_stats(
+                perceptive_policy_logits, future_policy_logits, future_legal_move_mask,
             )
 
             acc_buffer.update(
@@ -600,8 +598,9 @@ class SSLTrainer(Trainer):
 
                 self.logger.update('policy_loss_unscaled', acc_buffer.get_mean('policy_loss_unscaled'))
                 self.logger.update('policy_loss', acc_buffer.get_mean('policy_loss'))
-                self.logger.update('policy_accuracy', accuracy_from_stats(policy_stats).item())
-                self.logger.update('policy_top3_accuracy', accuracy_from_stats(policy_top3_stats).item())
+                top1, top3 = policy_stats.unbind()
+                self.logger.update('policy_accuracy', accuracy_from_stats(top1).item())
+                self.logger.update('policy_top3_accuracy', accuracy_from_stats(top3).item())
 
                 self.logger.update('value_loss_unscaled', acc_buffer.get_mean('value_loss_unscaled'))
                 self.logger.update('value_loss', acc_buffer.get_mean('value_loss'))
@@ -614,11 +613,12 @@ class SSLTrainer(Trainer):
                 )
                 self.logger.update('perceptive_policy_loss', acc_buffer.get_mean('perceptive_policy_loss'))
 
-                _perceptive_policy_accuracy = accuracy_from_stats(perceptive_policy_stats).item()
+                perceptive_top1, perceptive_top3 = perceptive_policy_stats.unbind()
+                _perceptive_policy_accuracy = accuracy_from_stats(perceptive_top1).item()
                 self.logger.update('perceptive_policy_accuracy', _perceptive_policy_accuracy)
                 self.logger.update(
                     'perceptive_policy_top3_accuracy',
-                    accuracy_from_stats(perceptive_policy_top3_stats).item()
+                    accuracy_from_stats(perceptive_top3).item()
                 )
 
                 self._update_dropout(_perceptive_policy_accuracy)
@@ -640,9 +640,7 @@ class SSLTrainer(Trainer):
 
                 acc_buffer.reset()
                 policy_stats.zero_()
-                policy_top3_stats.zero_()
                 perceptive_policy_stats.zero_()
-                perceptive_policy_top3_stats.zero_()
                 pbar.update(1)
 
                 self._optimizer_zero_grad(set_to_none=True)

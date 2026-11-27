@@ -2,7 +2,7 @@ from collections import deque, defaultdict
 import torch
 import mlflow
 
-from .metrics import accuracy_from_stats, accuracy_stats, topk_accuracy_stats
+from .metrics import accuracy_from_stats, policy_accuracy_stats
 
 
 class AccumulationBuffer:
@@ -103,7 +103,9 @@ def accumulate_loop_metrics(
         outputs: list[tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]],
         policy_targets: torch.Tensor,
         loss_weights: dict[str, float],
-        partial_step: int) -> None:
+        partial_step: int,
+        *,
+        legal_move_mask: torch.Tensor | None = None) -> None:
     """Accumulate each pass's metrics by distance from the final pass."""
     for back, (logits, losses) in enumerate(reversed(outputs)):
         prefix = _loop_metric_prefix(back)
@@ -111,8 +113,7 @@ def accumulate_loop_metrics(
             acc_buffer.update(f'{prefix}{name}_loss_unscaled', loss, partial_step)
             acc_buffer.update(f'{prefix}{name}_loss', loss * loss_weights[name], partial_step)
 
-        policy_stats[back, 0] += accuracy_stats(logits['policy'], policy_targets)
-        policy_stats[back, 1] += topk_accuracy_stats(logits['policy'], policy_targets)
+        policy_stats[back] += policy_accuracy_stats(logits['policy'], policy_targets, legal_move_mask)
 
 
 def log_loop_metrics(
