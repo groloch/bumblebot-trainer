@@ -39,8 +39,6 @@ from ..tracking import AccumulationBuffer, MetricLogger
 from ..tracking.metrics import (
     accuracy_from_stats,
     policy_accuracy_stats,
-    mae_from_stats,
-    mae_stats,
 )
 from ..config import (
     TrainingConfig,

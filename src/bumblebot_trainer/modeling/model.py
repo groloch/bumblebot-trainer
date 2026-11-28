@@ -1,6 +1,5 @@
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from .encoders import Encoder, EncoderOutput, build_encoder
 from .heads import PolicyHead, PolicyOutput, ValueHead, ValueOutput

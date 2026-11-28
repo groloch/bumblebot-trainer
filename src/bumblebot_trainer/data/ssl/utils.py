@@ -1,7 +1,7 @@
 import torch
 import chess
 
-from ..utils import encode_board, VariationNode, process_item
+from ..utils import VariationNode, process_item
 
 
 class SSLConstants:

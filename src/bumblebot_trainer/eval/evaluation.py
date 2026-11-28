@@ -14,7 +14,7 @@ from ..data.game_datasets import LichessPuzzlesDataset, T91GamesEvalDataset
 from ..data.position_datasets import LichessEvalDataset
 from ..modeling.loss import mask_policy_logits
 from ..tracking.metrics import policy_accuracy_rows
-from ..utils import expected_result_to_cp, wdl_to_expected_result
+from ..utils import expected_result_to_cp
 from .bayes_elo import bayes_elo
 from .utils import (
     autocast,
