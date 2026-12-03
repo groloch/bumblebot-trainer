@@ -3,6 +3,7 @@ import torch.nn as nn
 
 from ..utils import ChessConstants
 from .encoders.cfc import FFN
+from .init import STD
 
 
 class Embedding(nn.Module):

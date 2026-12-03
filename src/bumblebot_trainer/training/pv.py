@@ -346,6 +346,7 @@ class PVTrainer(Trainer):
 
     def run(self):
         self.model.train()
+        # self.model.compile(mode='max-autotune')
         self._build_evaluators()
 
         self._optimizer_zero_grad(set_to_none=True)
@@ -362,8 +363,6 @@ class PVTrainer(Trainer):
             tokens = tokens.to(self.device, non_blocking=True)
             targets = {key: value.to(self.device, non_blocking=True) for key, value in targets.items()}
             extra = {key: value.to(self.device, non_blocking=True) for key, value in extra.items()}
-
-            extra['progress'] = step / max_steps
 
             with torch.amp.autocast('cuda', dtype=torch.bfloat16):
                 _, logits, losses = self.model(tokens, target=targets, **extra)

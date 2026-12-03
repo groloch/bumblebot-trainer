@@ -1,21 +1,18 @@
 type: "pv"
-resume:
-  logdir: "logs/run_0"
-  checkpoint: "bumblebot-pv_step80000.pth"
 model:
-  hidden_size: 512
+  hidden_size: 128
   encoder_name: "cfc"
   encoder:
-    num_layers: 16
-    intermediate_size: 768
+    num_layers: 8
+    intermediate_size: 256
     num_heads: 16
     compressed_dim: 16
     smolgen_dim: 64
     gen_dim: 64
-    layer_dropout_max: 0.4
+    layer_dropout_max: 0.
 training:
-  max_steps: 100000
-  batch_size: 512
+  max_steps: 10000
+  batch_size: 256
   learning_rate: 6e-4
   warmup_steps: 300
   frac: 0.7
@@ -25,8 +22,7 @@ training:
   seed: 34657
   gradient_accumulation_steps: 1
   num_workers: 8
-  # logdir: "logs/ablation"
-  logdir: "logs"
+  logdir: "logs/ablation"
   save_every: 10000
   name: "bumblebot-pv"
   policy_loss_weight: 1.0
@@ -51,7 +47,6 @@ evaluation:
   elo_max: 3800.0
   elo_step: 2.0
 tracking:
-  # experiment_name: "ForecastEngine-AB"
-  experiment_name: "ForecastEngine-SSL"
+  experiment_name: "ForecastEngine-AB"
   tracking_uri: "sqlite:///mlflow.db"
   use_mlflow: true

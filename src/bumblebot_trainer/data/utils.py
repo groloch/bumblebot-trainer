@@ -142,9 +142,18 @@ def encode_board(
         legal_move_mask[legal_move_ids] = True
         extra['legal_move_mask'] = legal_move_mask
 
+    attacks = torch.zeros(64, 64, dtype=torch.float32)
+    for to_square in range(64):
+        for from_square in board.attackers(not board.turn, to_square):
+            attacks[to_square, from_square] = 1.0 # opponents attakcs: shifted perspective
+
+    extra['attacks'] = attacks
+
+
     if encoding_type == 'lc0':
         tokens = torch.zeros((64, 112), dtype=torch.float32)
         _encode_history(original_board, tokens[:, :104], include_current=True)
+        extra['history'] = tokens[:, 13:104]
 
         if board.has_queenside_castling_rights(chess.WHITE):
             tokens[:, 104] = 1.0

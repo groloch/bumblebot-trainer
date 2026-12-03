@@ -35,9 +35,7 @@ class FFN(nn.Module):
 
 
 class MHA(nn.Module):
-    """Multi-head self attention with smolgen (geometric attention bias)
-    that uses flashattn
-    """
+    """Multi-head self-attention with a learned Smolgen bias."""
     def __init__(
             self,
             hidden_size: int,
@@ -102,11 +100,9 @@ class MHA(nn.Module):
         q = self.rope(q)
         k = self.rope(k)
 
-        g = self.smolgen(_x, shared_gen, kwargs['legal'], kwargs['history']) # B h 64 64
+        bias = self.smolgen(shared_gen, kwargs['legal'], kwargs['history'], kwargs['attacks'])
+        _x = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
 
-        _x = F.scaled_dot_product_attention(
-            q, k, v, attn_mask=g, is_causal=False
-        ) # this is a hack to use flash attention with custom attention bias (smolgen)
         _x = _x.transpose(1, 2).reshape(B, N, self.hidden_size)
         _x = self.out_proj(_x)
 
@@ -132,29 +128,26 @@ class Smolgen(nn.Module):
         self.num_heads = num_heads
         self.gen_dim = gen_dim
 
-        self.compress = nn.Linear(hidden_size, compressed_dim)
-        self.l1 = nn.Linear(compressed_dim, gen_dim * num_heads)
-        self.n1 = nn.RMSNorm(gen_dim * num_heads)
-
-        self.l_proj = nn.Linear(64, gen_dim*num_heads)
+        self.l_proj = nn.Linear(self.compressed_dim, gen_dim*num_heads)
         self.nl = nn.RMSNorm(gen_dim*num_heads)
 
-        self.h_proj = nn.Linear(7*13, gen_dim*num_heads)
+        self.h_proj = nn.Linear(self.compressed_dim, gen_dim*num_heads)
         self.nh = nn.RMSNorm(gen_dim*num_heads)
 
-    def forward(self, x: torch.Tensor, shared_gen: nn.Module, legal: torch.Tensor, history: torch.Tensor) -> torch.Tensor:
-        B = x.size(0)
-        x = self.compress(x).mean(dim=1, keepdim=False)
-        x = self.n1(F.silu(self.l1(x)))
-        x = x.view(B, self.num_heads, self.gen_dim)
+        self.a_proj = nn.Linear(self.compressed_dim, gen_dim*num_heads)
+        self.na = nn.RMSNorm(gen_dim*num_heads)
+
+    def forward(self, shared_gen: nn.Module, legal: torch.Tensor, history: torch.Tensor, attacks: torch.Tensor) -> torch.Tensor:
+        B = legal.size(0)
 
         l = self.nl(F.silu(self.l_proj(legal))).mean(dim=1, keepdim=False).view(B, self.num_heads, self.gen_dim)
         h = self.nh(F.silu(self.h_proj(history))).mean(dim=1, keepdim=False).view(B, self.num_heads, self.gen_dim)
+        a = self.na(F.silu(self.a_proj(attacks))).mean(dim=1, keepdim=False).view(B, self.num_heads, self.gen_dim)
 
-        x = shared_gen(x+h)
-        x = x.view(B, self.num_heads, 64, 64)
+        b: torch.Tensor = shared_gen(h+l+a)
+        b = b.reshape(B, self.num_heads, 64, 64)
 
-        return x
+        return b
 
 
 class EncoderLayer(nn.Module):
@@ -170,7 +163,6 @@ class EncoderLayer(nn.Module):
             smolgen_dim: int,
             gen_dim: int,
             n_layers: int,
-            layer_dropout_max: float = 0.4,
             **kwargs):
         super().__init__()
         self.hidden_size = hidden_size
@@ -187,33 +179,30 @@ class EncoderLayer(nn.Module):
         )
         self.ffn = FFN(hidden_size, intermediate_size)
 
-        self.max_dropout = layer_dropout_max
         self.n_layers = n_layers
-
-    def _select_indices(self, x, layer_idx, progress):
-        dropout = (1 - progress) * self.max_dropout * (layer_idx + 1) / self.n_layers
-        active = torch.rand(x.shape[0]) >= dropout
-        return active.nonzero(as_tuple=True)[0].to(x.device)
 
     def forward(
             self,
             x: torch.Tensor,
             shared_gen: nn.Module,
-            layer_idx: int, **kwargs) -> torch.Tensor:
-
-        if self.training and kwargs.get('layer_dropout', True):
-            selected_indices = self._select_indices(x, layer_idx, kwargs['progress'])
-            if selected_indices.numel() == 0:
-                return x
-            selected = torch.index_select(x, 0, selected_indices)
-            selected_kwargs = dict(kwargs)
-
-            for key in ('legal', 'history'):
-                selected_kwargs[key] = torch.index_select(kwargs[key], 0, selected_indices)
-            updated = self.ffn(self.mha(selected, shared_gen, **selected_kwargs))
-            return x.index_copy(0, selected_indices, updated)
+            **kwargs) -> torch.Tensor:
 
         return self.ffn(self.mha(x, shared_gen, **kwargs))
+
+class OutputAttnRes(nn.Module):
+    def __init__(self, hidden_size: int, **kwargs):
+        super().__init__()
+
+        self.query = nn.Parameter(torch.randn(hidden_size) * 0.02)
+        self.k_norm = nn.RMSNorm(hidden_size)
+
+    def forward(self, outs: list[torch.Tensor]):
+        v = torch.stack(outs, dim=0)
+        k = self.k_norm(v)
+
+        logits = torch.einsum('d, n b t d -> n b t', self.query, k)
+        weights = F.softmax(logits, dim=0)
+        return torch.einsum('n b t, n b t d -> b t d', weights, v)
 
 
 class CFCEncoder(Encoder):
@@ -242,18 +231,32 @@ class CFCEncoder(Encoder):
 
         self.latent_norm = nn.RMSNorm(config.hidden_size)
 
-        self.layer_dropout = True
+        self.history_embed = nn.Linear(13*7, config.compressed_dim)
+        self.legal_embeds = nn.Linear(64, config.compressed_dim)
+        self.attacks_embeds = nn.Linear(64, config.compressed_dim)
+
+        self.attn_res = OutputAttnRes(hidden_size=config.hidden_size)
 
     def forward(self, x: torch.Tensor, **kwargs) -> EncoderOutput:
+        history = kwargs.get('history')
+        if history is None:
+            # One zero token represents missing history because Smolgen averages it.
+            history = x.new_zeros((x.size(0), 1, self.history_embed.in_features))
+        kwargs['history'] = self.history_embed(history)
+        kwargs['legal'] = self.legal_embeds(kwargs['legal'])
+        kwargs['attacks'] = self.attacks_embeds(kwargs['attacks'])
 
-        for i, layer in enumerate(self.layers):
+        outs = []
+
+        for layer in self.layers:
             x = layer(
                 x,
                 self.shared_gen,
-                layer_idx=i,
-                layer_dropout=self.layer_dropout,
                 **kwargs
             )
+            outs.append(x)
+
+        x = self.attn_res(outs)
 
         x = self.latent_norm(x)
 
