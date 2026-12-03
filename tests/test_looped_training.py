@@ -60,7 +60,11 @@ class LoopedTrainingTests(unittest.TestCase):
         })
         model = LoopedChessModel(config, loops=5, loops_losses=3)
         tokens = torch.randn(2, 64, 18)
-        extra = {'legal': torch.zeros(2, 64, 64), 'history': torch.randn(2, 64, 91)}
+        extra = {
+            'legal': torch.zeros(2, 64, 64),
+            'history': torch.randn(2, 64, 91),
+            'attacks': torch.zeros(2, 64, 64),
+        }
         targets = {
             'policy': torch.tensor([17]),
             'legal_move_mask': torch.zeros(1, ChessConstants.NUM_POLICY_CLASSES, dtype=torch.bool),

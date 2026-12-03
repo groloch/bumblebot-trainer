@@ -67,6 +67,10 @@ class LoopedEncoder(Encoder):
         self.shared_gen = nn.Linear(config.gen_dim, 4096)
         self.latent_norm = nn.RMSNorm(config.hidden_size)
 
+        self.history_embed = nn.Linear(13*7, config.compressed_dim)
+        self.legal_embeds = nn.Linear(64, config.compressed_dim)
+        self.attacks_embeds = nn.Linear(64, config.compressed_dim)
+
         self.alpha = nn.Parameter(torch.randn(1) * 0.02)
         self.layer_dropout = config.layer_dropout_max > 0.0
 
@@ -78,6 +82,14 @@ class LoopedEncoder(Encoder):
             loops_losses: int,
             progress: float = 0.0,
             **kwargs) -> list[torch.Tensor]:
+        history = kwargs.get('history')
+        if history is None:
+            # One zero token represents missing history because Smolgen averages it.
+            history = x.new_zeros((x.size(0), 1, self.history_embed.in_features))
+        kwargs['history'] = self.history_embed(history)
+        kwargs['legal'] = self.legal_embeds(kwargs['legal'])
+        kwargs['attacks'] = self.attacks_embeds(kwargs['attacks'])
+
         finals = []
 
         for p, layer in enumerate(self.pre):
